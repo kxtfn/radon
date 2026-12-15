@@ -1182,13 +1182,28 @@ fn interval_name(ms: u64) -> String {
 }
 
 impl eframe::App for RadonApp {
-    /// At most 30 frames per second: there are no animations, data arrives once per interval, and hover
-    /// and scrolling look instant even at 30 fps. vsync is off, so without a cap frames would
-    /// run unbounded while the mouse moves. A sleeping thread costs no CPU.
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        const FRAME: Duration = Duration::from_micros(33_333);
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Vsync is off (Intel's OpenGL driver spins a core waiting for it), so frames are paced
+        // here. Clicks, keys and the wheel are drawn at once: waiting would only add latency.
+        // Plain mouse movement and repaint requests are capped at 60 frames a second, so moving
+        // the mouse over the window does not turn into hundreds of frames.
+        const FRAME: Duration = Duration::from_micros(16_667);
+        let user_input = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::Copy
+                        | egui::Event::Cut
+                        | egui::Event::Paste(_)
+                )
+            })
+        });
         let since = self.last_frame.elapsed();
-        if since < FRAME {
+        if !user_input && since < FRAME {
             std::thread::sleep(FRAME - since);
         }
         self.last_frame = Instant::now();
