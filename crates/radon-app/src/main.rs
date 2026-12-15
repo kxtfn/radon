@@ -1,0 +1,50 @@
+//! Radon — лёгкий диспетчер задач для Windows.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod details_ui;
+mod fmt;
+mod procs;
+mod settings;
+mod single;
+mod theme;
+
+use eframe::egui;
+
+fn main() -> eframe::Result {
+    // Windows передаёт заменителю taskmgr аргументы вида "C:\Windows\system32\taskmgr.exe /0".
+    // Они не нужны: смотрим только на свой флаг.
+    let elevated_restart = std::env::args().any(|a| a == "--elevated-restart");
+    let Some(_instance) = single::acquire(elevated_restart) else {
+        return Ok(());
+    };
+    install_panic_log();
+
+    let settings = settings::load();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(app::TITLE)
+            .with_inner_size([1180.0, 700.0])
+            .with_min_inner_size([760.0, 420.0]),
+        ..Default::default()
+    };
+    eframe::run_native(app::TITLE, options, Box::new(|cc| Ok(Box::new(app::RadonApp::new(cc, settings)))))
+}
+
+/// Паники пишутся в radon.log рядом с exe.
+fn install_panic_log() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(exe) = std::env::current_exe() {
+            let log = exe.with_file_name("radon.log");
+            let line = format!("[{}] {info}\n", radon_core::util::format_local_time(radon_core::util::now_filetime()));
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+        }
+        default(info);
+    }));
+}

@@ -1,0 +1,12 @@
+//! Ядро Radon: сбор данных о системе без зависимостей от интерфейса.
+
+#![cfg(windows)]
+
+pub mod actions;
+pub mod collector;
+pub mod details;
+pub mod fileinfo;
+pub mod ntproc;
+pub mod procinfo;
+pub mod services;
+pub mod util;
