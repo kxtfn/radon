@@ -449,3 +449,15 @@ pub fn rasterize(size: u32) -> Vec<u8> {
     }
     out
 }
+
+#[cfg(test)]
+mod dump {
+    /// `cargo test -p radon-app dump_logo -- --ignored`: writes the 256 px logo as raw RGBA
+    /// to `RADON_LOGO_RAW` (for the README image).
+    #[test]
+    #[ignore]
+    fn dump_logo() {
+        let path = std::env::var("RADON_LOGO_RAW").expect("RADON_LOGO_RAW");
+        std::fs::write(path, super::rasterize(256)).unwrap();
+    }
+}

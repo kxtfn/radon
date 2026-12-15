@@ -1,15 +1,30 @@
+<div align="center">
+
+<img src="docs/logo.png" width="96" alt="Radon logo">
+
 # Radon
 
-**A fast, lightweight Task Manager for Windows that tells you what you're looking at.**
+**A fast, lightweight Task Manager for Windows that tells you what you're looking at**
+
+Processes, apps, services and startup items — with plain-language explanations, in one small program.
+
+[![Latest release](https://img.shields.io/github/v/release/kxtfn/radon?style=flat-square&color=17666E&label=release)](https://github.com/kxtfn/radon/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/kxtfn/radon/total?style=flat-square&color=17666E&label=downloads)](https://github.com/kxtfn/radon/releases)
+![Windows 10 · 11](https://img.shields.io/badge/Windows-10%20%C2%B7%2011-0078D4?style=flat-square)
+![Rust](https://img.shields.io/badge/Rust-stable-B7410E?style=flat-square&logo=rust&logoColor=white)
+![egui](https://img.shields.io/badge/UI-egui-5A6B7D?style=flat-square)
+![No telemetry](https://img.shields.io/badge/telemetry-none-2E7D32?style=flat-square)
+
+**[⬇ Download](https://github.com/kxtfn/radon/releases/latest)** &nbsp;·&nbsp; [What's new](CHANGELOG.md) &nbsp;·&nbsp; [Features](#what-you-get) &nbsp;·&nbsp; [Install](#install) &nbsp;·&nbsp; [Build](#building-from-source)
+
+<img src="docs/processes.png" alt="Radon: the process list with the details panel" width="900">
+
+</div>
 
 Windows Task Manager shows you *that* something is running. Radon also tells you *what it is*, *who started it*,
 and *whether it's safe to turn off* — for processes, services and startup items alike.
-It's a single small program with no background services and no telemetry, and it can open on
+It's a single program with no background services and no telemetry, and it can open on
 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> instead of the built-in one.
-
-![Radon: the process list with the details panel](docs/processes.png)
-
-**[⬇ Download the latest version](https://github.com/kxtfn/radon/releases/latest)** · Windows 10 and 11, 64-bit
 
 ---
 
@@ -20,9 +35,10 @@ It's a single small program with no background services and no telemetry, and it
 
 ![Apps](docs/apps.png)
 
-**Processes** — a list or a tree. Click a process to see where it lives, how it was started
-(command line, parent), whether its file is signed, what it has loaded, and where it connects to.
-Rows are tinted by kind — services, Windows, Store apps, suspended — so you can tell them apart at a glance.
+**Processes** — a list or a tree, with machine totals (CPU, GPU, memory, disk, network) above the columns.
+Click a process to see where it lives, how it was started (command line, parent), whether its file is signed,
+what it has loaded, and where it connects to; end, suspend, change priority or open its folder right from the panel
+or the right-click menu. Rows are tinted by kind — services, Windows, Store apps, suspended — so you can tell them apart at a glance.
 
 **Services** — every Windows service with a plain-language explanation: what it does,
 what stops working if you disable it, and how risky that is. Start, stop or change the start type;
@@ -41,13 +57,13 @@ with 1, 5 and 15-minute graphs. **Copy all** puts the whole page on the clipboar
 
 ![System](docs/system.png)
 
-Also: light and dark themes, English and Russian, right-click any property to copy it.
+Also: light and dark themes, two palettes, English and Russian; right-click any property — or any text you selected — to copy it.
 
 ## Radon vs. Windows Task Manager
 
 | | Task Manager | Radon |
 |---|:---:|:---:|
-| Processes, CPU / memory / disk / GPU load | ✓ | ✓ |
+| Processes, CPU / memory / disk / GPU load and totals | ✓ | ✓ |
 | Tray apps listed with your other apps | — | ✓ |
 | Process tree with totals for each branch | — | ✓ |
 | Who started a process, and with what command line | — | ✓ |
@@ -62,7 +78,7 @@ Also: light and dark themes, English and Russian, right-click any property to co
 
 ## Install
 
-1. Download `Radon-Setup-1.0.2.exe` from [Releases](https://github.com/kxtfn/radon/releases/latest) and run it.
+1. Download `Radon-Setup-<version>.exe` from [Releases](https://github.com/kxtfn/radon/releases/latest) and run it.
 2. Leave **Open Radon instead of Task Manager** ticked if you want <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> to open Radon.
 
 That's it. Updating is the same: run the newer installer, your settings stay.
