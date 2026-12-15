@@ -4,6 +4,7 @@
 //! save a frame as BMP and exit. Also:
 //! `RADON_SHOT_SELECT=name.exe` selects a process, `RADON_SHOT_TAB=origin|resources|modules|network`,
 //! `RADON_SHOT_THEME=dark|light`, `RADON_SHOT_SECTION=services`, `RADON_SHOT_LANG=ru|en`.
+//! `RADON_SHOT_ANON` hides personal data (see [`Anon`]).
 //! User settings are not saved in this mode, and "single instance" is not checked.
 
 use std::collections::VecDeque;
@@ -177,4 +178,142 @@ fn bmp(img: &ColorImage) -> Vec<u8> {
         f.extend(std::iter::repeat_n(0u8, (row - w * 3) as usize));
     }
     f
+}
+
+/// `RADON_SHOT_ANON`: hide personal data in the snapshot (for public screenshots).
+///
+/// Only the drawn text changes, after the frame is built, so paths, icons and
+/// version info still resolve. The user name (whole word), the computer name and the
+/// profile folder are replaced automatically; extra `from=to` pairs separated by `;`
+/// cover the rest. `*suffix=to` replaces a whole text that ends with `suffix`
+/// (window titles: `* - Discord=Discord`).
+pub struct Anon {
+    pairs: Vec<(String, String)>,
+    suffixes: Vec<(String, String)>,
+    user: Option<String>,
+}
+
+impl Anon {
+    pub fn from_env() -> Option<Self> {
+        std::env::var_os("RADON_SHOT")?;
+        let spec = std::env::var("RADON_SHOT_ANON").ok()?;
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let mut pairs = Vec::new();
+        let mut suffixes = Vec::new();
+        if let Some(p) = env("USERPROFILE") {
+            pairs.push((p, r"C:\Users\User".to_string()));
+        }
+        for part in spec.split(';') {
+            if let Some((from, to)) = part.split_once('=')
+                && !from.is_empty()
+            {
+                match from.strip_prefix('*') {
+                    Some(suffix) => suffixes.push((suffix.to_string(), to.to_string())),
+                    None => pairs.push((from.to_string(), to.to_string())),
+                }
+            }
+        }
+        if let Some(c) = env("COMPUTERNAME") {
+            pairs.push((c, "DESKTOP-PC".to_string()));
+        }
+        Some(Self {
+            pairs,
+            suffixes,
+            user: env("USERNAME").map(|u| u.to_lowercase()),
+        })
+    }
+
+    fn scrub(&self, s: &str) -> Option<String> {
+        if let Some((_, to)) = self
+            .suffixes
+            .iter()
+            .find(|(suf, to)| s.ends_with(suf.as_str()) && s != to)
+        {
+            return Some(to.clone());
+        }
+        let mut out = s.to_string();
+        for (from, to) in &self.pairs {
+            if out.contains(from.as_str()) {
+                out = out.replace(from.as_str(), to);
+            }
+        }
+        if let Some(user) = &self.user {
+            out = replace_word(&out, user, "User");
+        }
+        (out != s).then_some(out)
+    }
+
+    fn fix(&self, ctx: &egui::Context, shape: &mut egui::Shape) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter_mut().for_each(|s| self.fix(ctx, s)),
+            egui::Shape::Text(t) => {
+                let job = &t.galley.job;
+                if self.scrub(&job.text).is_none() {
+                    return;
+                }
+                let mut new = (**job).clone();
+                new.text.clear();
+                new.sections.clear();
+                for sec in &job.sections {
+                    let part = &job.text[sec.byte_range.start.0..sec.byte_range.end.0];
+                    let part = self.scrub(part).unwrap_or_else(|| part.to_string());
+                    let start = new.text.len();
+                    new.text.push_str(&part);
+                    let mut sec = sec.clone();
+                    sec.byte_range = egui::text::ByteIndex(start)..egui::text::ByteIndex(new.text.len());
+                    new.sections.push(sec);
+                }
+                t.galley = ctx.fonts_mut(|f| f.layout_job(new));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Case-insensitive replace of `word` (lowercase) where it is not part of a longer word.
+fn replace_word(s: &str, word: &str, to: &str) -> String {
+    let lower = s.to_lowercase();
+    if lower.len() != s.len() || !lower.contains(word) {
+        return s.to_string();
+    }
+    let bytes = s.as_bytes();
+    let is_word = |i: usize| bytes.get(i).is_some_and(|b| b.is_ascii_alphanumeric());
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while let Some(off) = lower[i..].find(word) {
+        let at = i + off;
+        let end = at + word.len();
+        out.push_str(&s[i..at]);
+        if (at == 0 || !is_word(at - 1)) && !is_word(end) {
+            out.push_str(to);
+        } else {
+            out.push_str(&s[at..end]);
+        }
+        i = end;
+    }
+    out.push_str(&s[i..]);
+    out
+}
+
+impl egui::Plugin for Anon {
+    fn debug_name(&self) -> &'static str {
+        "radon-anon"
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        for clipped in &mut output.shapes {
+            self.fix(ctx, &mut clipped.shape);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace_word;
+
+    #[test]
+    fn whole_words_only() {
+        assert_eq!(replace_word("Autorun for Evil", "evil", "User"), "Autorun for User");
+        assert_eq!(replace_word("Devil evil_x evil", "evil", "User"), "Devil User_x User");
+    }
 }
