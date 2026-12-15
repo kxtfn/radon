@@ -13,5 +13,5 @@ serde.workspace = true
 serde_json.workspace = true
 windows.workspace = true
 raw-window-handle = "0.6"
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 egui_extras = { version = "0.38", default-features = false }

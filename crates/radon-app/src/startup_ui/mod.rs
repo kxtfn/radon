@@ -1058,7 +1058,8 @@ impl StartupPage {
                     "Удалить «{}» из автозагрузки?",
                     c.title
                 ))
-                .strong(),
+                .font(crate::theme::semibold(13.0))
+                .color(crate::theme::t(ui).text),
             );
             ui.add_space(6.0);
             ui.label(l(

@@ -274,7 +274,11 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
 
 /// The "who started whom" chain and a plain-language explanation.
 fn origin(ui: &mut egui::Ui, snap: &Snapshot, p: &Proc, acts: &mut Vec<Act>) {
-    ui.label(RichText::new(origin_summary(snap, p)).strong());
+    ui.label(
+        RichText::new(origin_summary(snap, p))
+            .font(crate::theme::semibold(13.0))
+            .color(crate::theme::t(ui).text),
+    );
     ui.add_space(10.0);
 
     if let Some(svcs) = snap.services.get(&p.raw.pid) {
@@ -463,7 +467,11 @@ fn resources(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>) {
         return;
     };
     let r = &p.raw;
-    ui.label(RichText::new(l("CPU and memory", "Процессор и память")).strong());
+    ui.label(
+        RichText::new(l("CPU and memory", "Процессор и память"))
+            .font(crate::theme::semibold(13.0))
+            .color(crate::theme::t(ui).text),
+    );
     egui::Grid::new("res_mem")
         .num_columns(2)
         .spacing([16.0, 4.0])
@@ -501,7 +509,11 @@ fn resources(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>) {
             }
         });
     ui.add_space(10.0);
-    ui.label(RichText::new(l("I/O (since start)", "Ввод-вывод (с момента запуска)")).strong());
+    ui.label(
+        RichText::new(l("I/O (since start)", "Ввод-вывод (с момента запуска)"))
+            .font(crate::theme::semibold(13.0))
+            .color(crate::theme::t(ui).text),
+    );
     egui::Grid::new("res_io")
         .num_columns(2)
         .spacing([16.0, 4.0])

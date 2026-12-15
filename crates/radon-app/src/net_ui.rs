@@ -29,7 +29,11 @@ pub fn show(
         return;
     };
 
-    ui.label(RichText::new(l("Traffic", "Трафик")).strong());
+    ui.label(
+        RichText::new(l("Traffic", "Трафик"))
+            .font(crate::theme::semibold(13.0))
+            .color(crate::theme::t(ui).text),
+    );
     match &snap.net_status {
         NetStatus::Running => match p.net {
             Some(n) => {
@@ -100,7 +104,11 @@ pub fn show(
         };
         (rank, c.remote.map(|r| r.to_string()), c.local.port())
     });
-    ui.label(RichText::new(lf!("Connections ({})", "Соединения ({})", conns.len())).strong());
+    ui.label(
+        RichText::new(lf!("Connections ({})", "Соединения ({})", conns.len()))
+            .font(crate::theme::semibold(13.0))
+            .color(crate::theme::t(ui).text),
+    );
     if conns.is_empty() {
         ui.label(
             RichText::new(l(

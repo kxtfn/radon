@@ -27,6 +27,9 @@ pub struct Shot {
     pub drag: Option<(String, f32)>,
     drag_events: VecDeque<egui::Event>,
     drag_started: bool,
+    /// Clicks to replay after the data is in: `RADON_SHOT_CLICKS=r@400,200;l@450,215`
+    /// (r = right button, l = left), one click every few frames.
+    clicks: Vec<(bool, egui::Pos2)>,
     /// How many seconds to run before the snapshot (for leak hunting); 4.5 by default
     hold: f32,
     start: Instant,
@@ -57,6 +60,17 @@ impl Shot {
             }),
             drag_events: VecDeque::new(),
             drag_started: false,
+            clicks: var("RADON_SHOT_CLICKS")
+                .map(|v| {
+                    v.split(';')
+                        .filter_map(|c| {
+                            let (b, xy) = c.split_once('@')?;
+                            let (x, y) = xy.split_once(',')?;
+                            Some((b == "r", egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?)))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             hold: var("RADON_SHOT_HOLD").and_then(|v| v.parse().ok()).unwrap_or(4.5),
             start: Instant::now(),
             frames: 0,
@@ -151,6 +165,30 @@ impl Shot {
 
     /// One mouse event per frame.
     pub fn next_event(&mut self) -> Option<egui::Event> {
+        if !self.clicks.is_empty() && self.stage == 1 && self.start.elapsed() >= Duration::from_millis(3000) {
+            use egui::{Event, Modifiers, PointerButton};
+            for (right, pos) in std::mem::take(&mut self.clicks) {
+                let button = if right {
+                    PointerButton::Secondary
+                } else {
+                    PointerButton::Primary
+                };
+                let e = &mut self.drag_events;
+                e.push_back(Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    e.push_back(Event::PointerButton {
+                        pos,
+                        button,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                // A few idle frames, so a menu can open before the next click.
+                for _ in 0..4 {
+                    e.push_back(Event::PointerMoved(pos));
+                }
+            }
+        }
         self.drag_events.pop_front()
     }
 }

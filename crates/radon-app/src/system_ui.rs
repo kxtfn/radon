@@ -1185,7 +1185,8 @@ fn card(
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.horizontal(|ui| {
                 ui.set_min_height(18.0);
-                ui.add(egui::Label::new(RichText::new(title).font(theme::semibold(12.5)).color(t.text)).truncate());
+                ui.add(egui::Label::new(RichText::new(title).font(theme::semibold(12.5)).color(t.text)).truncate())
+                    .context_menu(|ui| copy_item(ui, title));
                 if figure.is_some() || load.is_some() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -1199,12 +1200,21 @@ fn card(
                 }
             });
             if let Some(s) = sub.filter(|s| !s.is_empty()) {
-                ui.add(egui::Label::new(RichText::new(s).size(size::SMALL).color(t.weak)).truncate());
+                ui.add(egui::Label::new(RichText::new(s).size(size::SMALL).color(t.weak)).truncate())
+                    .context_menu(|ui| copy_item(ui, s));
             }
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.y = 4.0;
             body(ui);
         });
+}
+
+/// "Copy" in a right-click menu.
+fn copy_item(ui: &mut Ui, text: &str) {
+    if ui.button(l("Copy", "Копировать")).clicked() {
+        ui.ctx().copy_text(text.to_string());
+        ui.close();
+    }
 }
 
 /// A row of the bordered property table ([`widgets::kv_row`]); the response covers the row,
