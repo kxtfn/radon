@@ -59,3 +59,14 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The Direct3D fallback (wgpu, shader translation) is size-optimized: it runs only on machines
+# without OpenGL 3 and costs little per frame, while it is a third of the exe.
+[profile.release.package.naga]
+opt-level = "z"
+[profile.release.package.wgpu-core]
+opt-level = "z"
+[profile.release.package.wgpu-hal]
+opt-level = "z"
+[profile.release.package.wgpu]
+opt-level = "z"
