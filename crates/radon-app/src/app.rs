@@ -201,6 +201,8 @@ pub struct RadonApp {
     last_save: Instant,
     /// Start of the previous frame, for capping the frame rate without vsync
     last_frame: Instant,
+    /// Title bar colors last sent to Windows: (dark, caption color).
+    title_bar: Option<(bool, egui::Color32)>,
     /// Reverse DNS is created when the "Network" tab is first opened
     dns: Option<radon_core::net::Resolver>,
     net_hist: crate::net_ui::History,
@@ -264,6 +266,7 @@ impl RadonApp {
             icons: Icons::new(&cc.egui_ctx),
             last_save: Instant::now(),
             last_frame: Instant::now(),
+            title_bar: None,
             dns: None,
             net_hist: Default::default(),
             shot: crate::shot::Shot::from_env(),
@@ -1296,6 +1299,11 @@ impl eframe::App for RadonApp {
         }
 
         let t = theme::t(ui);
+        let want = (ui.visuals().dark_mode, t.panel);
+        if self.title_bar != Some(want) {
+            self.title_bar = Some(want);
+            title_bar(frame, want.0, t.panel, t.text);
+        }
         egui::Panel::left("nav")
             .resizable(false)
             .exact_size(size::SIDEBAR)
@@ -1554,5 +1562,50 @@ impl eframe::App for RadonApp {
                 MessageBoxW(None, PCWSTR(msg.as_ptr()), w!("Radon"), MB_ICONWARNING);
             }
         }
+    }
+}
+
+/// Colors the window's title bar to match the theme. Windows draws it, so this costs nothing
+/// per frame; it runs again only when the theme or palette changes.
+/// Windows 10 knows only a dark or light title bar; Windows 11 also takes exact colors.
+fn title_bar(frame: &eframe::Frame, dark: bool, caption: egui::Color32, text: egui::Color32) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::{COLORREF, HWND};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+    use windows::core::BOOL;
+    let Ok(handle) = frame.window_handle() else { return };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(h.hwnd.get() as *mut _);
+    let colorref = |c: egui::Color32| COLORREF(c.r() as u32 | (c.g() as u32) << 8 | (c.b() as u32) << 16);
+    unsafe {
+        let dark = BOOL::from(dark);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            size_of::<BOOL>() as u32,
+        );
+        // Windows 11 only; Windows 10 refuses these and keeps the dark/light caption.
+        for (attr, c) in [(DWMWA_CAPTION_COLOR, caption), (DWMWA_TEXT_COLOR, text)] {
+            let c = colorref(c);
+            let _ = DwmSetWindowAttribute(hwnd, attr, (&raw const c).cast(), size_of::<COLORREF>() as u32);
+        }
+        // Windows 10 repaints the caption only on the next frame change.
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
 }

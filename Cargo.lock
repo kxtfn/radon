@@ -1507,6 +1507,7 @@ dependencies = [
  "eframe",
  "egui_extras",
  "radon-core",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "windows",
