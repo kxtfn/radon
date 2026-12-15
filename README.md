@@ -62,7 +62,7 @@ Also: light and dark themes, English and Russian, right-click any property to co
 
 ## Install
 
-1. Download `Radon-Setup-1.0.1.exe` from [Releases](https://github.com/kxtfn/radon/releases/latest) and run it.
+1. Download `Radon-Setup-1.0.2.exe` from [Releases](https://github.com/kxtfn/radon/releases/latest) and run it.
 2. Leave **Open Radon instead of Task Manager** ticked if you want <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> to open Radon.
 
 That's it. Updating is the same: run the newer installer, your settings stay.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.2 — 2026-12-15
+
+### Fixed
+- Copying did not work anywhere: **Copy all**, the right-click **Copy value / Copy row** menus, <kbd>Ctrl</kbd>+<kbd>C</kbd> on selected text and the **Copy** buttons next to paths. Clipboard support was left out of the build.
+- Some headings (the summary on the **Origin** tab, **CPU and memory**, **Traffic**, **Connections**) were white on a light background in the Instrument palette.
+
+### Added
+- Right-click a card title or subtitle on the **System** page (a disk, a GPU, a network adapter…) to copy it.
+
 ## 1.0.1 — 2026-12-15
 
 First public release.
