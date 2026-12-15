@@ -263,11 +263,22 @@ pub fn kv_row(ui: &mut egui::Ui, key: &str, value: impl Into<egui::WidgetText>) 
 pub fn copy_menu(ui: &egui::Ui, rect: Rect, id: egui::Id, key: &str, value: &str) {
     use crate::i18n::l;
     ui.interact(rect, id, Sense::click()).context_menu(|ui| {
-        if ui.button(l("Copy value", "Копировать значение")).clicked() {
+        menu_begin(ui);
+        ui.set_min_width(180.0);
+        if menu_item(
+            ui,
+            Some(Glyph::Copy),
+            l("Copy value", "Копировать значение"),
+            None,
+            true,
+            false,
+        )
+        .clicked()
+        {
             ui.ctx().copy_text(value.to_string());
             ui.close();
         }
-        if ui.button(l("Copy row", "Копировать строку")).clicked() {
+        if menu_item(ui, None, l("Copy row", "Копировать строку"), None, true, false).clicked() {
             ui.ctx().copy_text(format!("{key}: {value}"));
             ui.close();
         }

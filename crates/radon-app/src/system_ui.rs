@@ -1049,7 +1049,18 @@ fn pencil(ui: &mut Ui) -> egui::Response {
 
 /// "Copy" in a right-click menu.
 fn copy_item(ui: &mut Ui, text: &str) {
-    if ui.button(l("Copy", "Копировать")).clicked() {
+    widgets::menu_begin(ui);
+    ui.set_min_width(160.0);
+    if widgets::menu_item(
+        ui,
+        Some(crate::glyphs::Glyph::Copy),
+        l("Copy", "Копировать"),
+        None,
+        true,
+        false,
+    )
+    .clicked()
+    {
         ui.ctx().copy_text(text.to_string());
         ui.close();
     }

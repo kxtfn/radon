@@ -53,7 +53,8 @@ scheduled tasks and services. Turn entries off the same way Windows does, or add
 ![Startup](docs/startup.png)
 
 **System** — CPU (each core), memory modules, graphics cards, disks, network and battery,
-with 1, 5 and 15-minute graphs. **Copy all** puts the whole page on the clipboard as text.
+with 1, 5 and 15-minute graphs that keep recording while Radon is open. Every component has its own color,
+and every card can be trimmed to what you care about. **Copy all** puts the page on the clipboard as text.
 
 ![System](docs/system.png)
 
@@ -86,6 +87,9 @@ Uninstalling (Settings → Apps) brings the Windows Task Manager back.
 
 Prefer no installer? Download `radon.exe` — it's portable and runs from anywhere.
 To make it open on <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd>, start it as administrator and tick the option in **Settings**.
+
+Radon runs on any Windows 10 or 11 PC: if the graphics driver has no OpenGL (a virtual machine without 3D,
+a fresh install with the basic display driver) it switches to Direct3D 12 on its own.
 
 > Windows may warn about an unknown publisher: the installer isn't code-signed yet.
 > Click **More info → Run anyway**.

@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.1.0 — 2026-12-15
+
+### System page, reworked
+- An overview strip with every component, its load and a one-minute sparkline; click a tile to jump to its card.
+- Each component has its own color (CPU blue, memory violet, GPU teal, disk green, network orange, battery yellow) in graphs, meters and card accents.
+- Customize every card: the pencil in its header shows or hides individual graphs, figures and rows, or the whole card. Your choice is saved.
+- Graphs keep collecting while Radon is open, even on other pages, and use real time: a period when the window was minimized shows as a gap instead of being glued together.
+- Lighter sampling in the background (about 0.1% of one core).
+
+### Processes and Apps
+- Machine totals above the columns: CPU, GPU, memory, disk and network.
+- A new right-click menu with icons, groups and a check mark for the current priority; **Copy name**.
+- An action bar in the details panel: end, end tree, suspend/resume, priority, open location, properties, copy path, search online.
+- Right-click on selected text keeps the selection and offers **Copy**.
+
+### Starts on any Windows
+- Without a working OpenGL driver (a virtual machine without 3D, Basic Display Adapter, Safe Mode, some RDP sessions) Radon starts on Direct3D 12, or on the software WARP device. If that fails too, it explains why instead of not starting. OpenGL stays the default; the check is cached per graphics driver, so a normal start is not slower.
+- Settings show which renderer is in use. Startup problems are logged to `%LOCALAPPDATA%\Radon\radon.log`.
+
+### Fixed
+- Column borders turned into a dark line while hovered or dragged.
+- Columns in Apps could be stretched under the details panel.
+
 ## 1.0.2 — 2026-12-15
 
 ### Fixed
