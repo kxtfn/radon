@@ -1072,7 +1072,7 @@ impl eframe::App for RadonApp {
                     self.toolbar(ui, &mut acts);
                     ui.spacing_mut().item_spacing.y = 6.0;
                     if self.snap.seq == 0 {
-                        ui.centered_and_justified(|ui| ui.spinner());
+                        ui.centered_and_justified(widgets::loading);
                     } else {
                         let snap = self.snap.clone();
                         let scroll = self.scroll_to.take();

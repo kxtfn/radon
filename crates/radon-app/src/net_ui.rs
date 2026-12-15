@@ -10,7 +10,7 @@ use radon_core::collector::{NetStatus, Proc, Snapshot};
 use radon_core::net::{self, Lookup, Proto, Resolver};
 
 use crate::procs::Act;
-use crate::{fmt, theme};
+use crate::{fmt, theme, widgets};
 
 /// The last 60 samples of (send, receive) bytes/s for the selected process.
 pub type History = VecDeque<(u64, u64)>;
@@ -80,19 +80,13 @@ pub fn show(
             );
         }
         NetStatus::Off => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(l("Starting monitoring…", "Включаю наблюдение…"));
-            });
+            widgets::loading(ui);
         }
     }
 
     ui.add_space(10.0);
     let Some(all) = &snap.conns else {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(l("Loading connections…", "Загрузка соединений…"));
-        });
+        widgets::loading(ui);
         return;
     };
     let mut conns: Vec<&net::Conn> = all.iter().filter(|c| c.pid == p.raw.pid).collect();

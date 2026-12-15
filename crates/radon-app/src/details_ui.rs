@@ -149,10 +149,7 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
 
     let Some(d) = det else {
         if loading {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new(l("Loading details…", "Загрузка подробностей…")).color(t.weak));
-            });
+            widgets::loading(ui);
         }
         return;
     };
@@ -556,7 +553,7 @@ fn modules(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
 fn modules_inner(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
     let Some(d) = det else {
         if loading {
-            ui.spinner();
+            widgets::loading(ui);
         }
         return;
     };

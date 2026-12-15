@@ -179,6 +179,11 @@ pub fn setup(ctx: &egui::Context) {
         // so there are no extra frames (and no extra load).
         s.animation_time = 0.0;
         s.scroll_animation = egui::style::ScrollAnimation::none();
+        // Solid scroll bars of a fixed width: no fade-in and no widening on hover.
+        s.spacing.scroll = egui::style::ScrollStyle::solid();
+        // Tooltips: no delay animation games — short fixed delay, no grace period.
+        s.interaction.tooltip_delay = 0.25;
+        s.interaction.tooltip_grace_time = 0.0;
     });
     // The mouse wheel scrolls exactly three table rows.
     ctx.options_mut(|o| o.input_options.line_scroll_speed = 3.0 * (size::ROW + 1.0));

@@ -106,7 +106,10 @@ fn dib(size: u32, rgba: &[u8]) -> Vec<u8> {
 /// FileDescription "Radon" instead of the file name radon.exe.
 fn version_info() -> String {
     let ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
-    let mut n = ver.split('.').map(|x| x.parse::<u16>().unwrap_or(0)).chain(std::iter::repeat(0));
+    let mut n = ver
+        .split('.')
+        .map(|x| x.parse::<u16>().unwrap_or(0))
+        .chain(std::iter::repeat(0));
     let (a, b, c) = (n.next().unwrap(), n.next().unwrap(), n.next().unwrap());
     format!(
         r#"1 VERSIONINFO

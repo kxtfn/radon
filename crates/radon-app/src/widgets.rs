@@ -321,3 +321,9 @@ pub fn kv_bottom(ui: &mut egui::Ui) {
     ui.painter()
         .hline(left..=left + full, ui.cursor().top() - 0.5, Stroke::new(1.0, t.line));
 }
+
+/// Static "Loading…" text instead of a spinner: no animation and no extra repaints.
+pub fn loading(ui: &mut egui::Ui) {
+    let t = theme::t(ui);
+    ui.label(egui::RichText::new(crate::i18n::l("Loading…", "Загрузка…")).color(t.weak));
+}
