@@ -8,6 +8,7 @@ pub mod details;
 pub mod fileinfo;
 pub mod gpu;
 pub mod icons;
+pub mod net;
 pub mod ntproc;
 pub mod procinfo;
 pub mod services;

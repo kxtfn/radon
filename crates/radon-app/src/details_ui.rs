@@ -19,6 +19,7 @@ pub enum Tab {
     Network,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     tab: &mut Tab,
@@ -26,6 +27,8 @@ pub fn show(
     key: Key,
     det: Option<&ProcDetails>,
     loading: bool,
+    hist: &crate::net_ui::History,
+    dns: Option<&radon_core::net::Resolver>,
     acts: &mut Vec<Act>,
 ) {
     let p = snap.get(key.0).filter(|p| p.key() == key);
@@ -64,6 +67,10 @@ pub fn show(
         modules(ui, det, loading);
         return;
     }
+    if *tab == Tab::Network {
+        crate::net_ui::show(ui, snap, p, hist, dns, acts);
+        return;
+    }
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| match *tab {
@@ -75,10 +82,7 @@ pub fn show(
                 }
             },
             Tab::Resources => resources(ui, p, det),
-            Tab::Network => {
-                ui.label("Сетевые соединения и трафик процесса появятся на этапе 2.");
-            }
-            Tab::Modules => {}
+            Tab::Network | Tab::Modules => {}
         });
 }
 

@@ -27,6 +27,15 @@ pub fn rate(b: u64) -> String {
     format!("{} МБ/с", dec(mb, 1))
 }
 
+/// Сетевая скорость из байт/с: «1,2 Мбит/с».
+pub fn bits(bytes_per_sec: u64) -> String {
+    let mbit = bytes_per_sec as f64 * 8.0 / 1_000_000.0;
+    if mbit < 0.05 {
+        return "0 Мбит/с".into();
+    }
+    format!("{} Мбит/с", dec(mbit, 1))
+}
+
 pub fn pct(v: f32) -> String {
     format!("{} %", dec(v as f64, 1))
 }
@@ -70,6 +79,8 @@ mod tests {
         assert_eq!(num(1234567), "1\u{202F}234\u{202F}567");
         assert_eq!(duration(2 * 3600 + 14 * 60 + 5), "2 ч 14 мин");
         assert_eq!(rate(0), "0 МБ/с");
+        assert_eq!(bits(0), "0 Мбит/с");
+        assert_eq!(bits(150_000), "1,2 Мбит/с");
         assert_eq!(rate(10), "0 МБ/с");
         assert_eq!(rate(1024 * 1024 * 3 / 2), "1,5 МБ/с");
     }

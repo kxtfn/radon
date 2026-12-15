@@ -30,6 +30,8 @@ pub struct Settings {
     pub theme: Theme,
     /// Ширины столбцов, заданные пользователем
     pub widths: HashMap<Col, f32>,
+    /// Определять имена узлов по IP (обратный DNS). Единственный сетевой запрос Radon.
+    pub reverse_dns: bool,
 }
 
 const VERSION: u32 = 2;
@@ -45,6 +47,7 @@ impl Default for Settings {
             sort_desc: true,
             theme: Theme::System,
             widths: HashMap::new(),
+            reverse_dns: true,
         }
     }
 }

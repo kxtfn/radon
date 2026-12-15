@@ -6,6 +6,7 @@ mod app;
 mod details_ui;
 mod fmt;
 mod icons_ui;
+mod net_ui;
 mod procs;
 mod settings;
 mod single;

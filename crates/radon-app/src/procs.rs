@@ -22,6 +22,7 @@ pub enum Col {
     Gpu,
     Memory,
     Disk,
+    Net,
     Publisher,
     Description,
     Ppid,
@@ -36,7 +37,7 @@ pub enum Col {
 }
 
 impl Col {
-    pub const ALL: [Col; 18] = [
+    pub const ALL: [Col; 19] = [
         Col::Name,
         Col::Pid,
         Col::Status,
@@ -44,6 +45,7 @@ impl Col {
         Col::Gpu,
         Col::Memory,
         Col::Disk,
+        Col::Net,
         Col::Publisher,
         Col::Description,
         Col::Ppid,
@@ -67,6 +69,7 @@ impl Col {
             Col::Gpu => "ГП",
             Col::Memory => "Память",
             Col::Disk => "Диск",
+            Col::Net => "Сеть",
             Col::Publisher => "Издатель",
             Col::Description => "Описание",
             Col::Ppid => "Родитель",
@@ -85,6 +88,7 @@ impl Col {
         match self {
             Col::Memory => Some("Частный рабочий набор: память, которую занимает только этот процесс"),
             Col::Disk => Some("Чтение и запись файлов, включая файловый кэш"),
+            Col::Net => Some("Отправка + приём по сети. Видно только с правами администратора"),
             Col::Cpu => Some("Доля всех логических процессоров"),
             Col::Gpu => {
                 Some("Видеокарта: самая высокая нагрузка процесса на один из её блоков (3D, видео, копирование)")
@@ -99,6 +103,7 @@ impl Col {
             Col::Pid | Col::Ppid | Col::Session | Col::Bits | Col::Threads => 70.0,
             Col::Cpu | Col::Gpu => 70.0,
             Col::Memory | Col::Disk | Col::Handles => 90.0,
+            Col::Net => 100.0,
             Col::Status | Col::Elevated => 100.0,
             Col::Publisher | Col::Description | Col::User => 170.0,
             Col::StartTime => 140.0,
@@ -114,6 +119,7 @@ impl Col {
                 | Col::Gpu
                 | Col::Memory
                 | Col::Disk
+                | Col::Net
                 | Col::Ppid
                 | Col::Threads
                 | Col::Handles
@@ -125,7 +131,7 @@ impl Col {
     pub fn default_desc(self) -> bool {
         matches!(
             self,
-            Col::Cpu | Col::Gpu | Col::Memory | Col::Disk | Col::Threads | Col::Handles | Col::StartTime
+            Col::Cpu | Col::Gpu | Col::Memory | Col::Disk | Col::Net | Col::Threads | Col::Handles | Col::StartTime
         )
     }
 }
@@ -170,6 +176,7 @@ pub enum Act {
     Properties(String),
     Copy(String),
     Search(String),
+    RestartAdmin,
     SortBy(Col),
     ToggleColumn(Col),
     ToggleNode(Key),
@@ -448,6 +455,7 @@ fn compare(a: &Proc, b: &Proc, c: Col) -> Ordering {
         Col::Gpu => a.gpu.total_cmp(&b.gpu),
         Col::Memory => a.raw.private_ws.cmp(&b.raw.private_ws),
         Col::Disk => a.io_rate.cmp(&b.io_rate),
+        Col::Net => a.net.map(|n| n.rate()).cmp(&b.net.map(|n| n.rate())),
         Col::Publisher => s(a.info.company(), b.info.company()),
         Col::Description => s(a.info.description(), b.info.description()),
         Col::Ppid => a.raw.ppid.cmp(&b.raw.ppid),
@@ -539,6 +547,14 @@ fn cell(
             fmt::rate(p.io_rate),
             theme::heat(ui, p.io_rate as f32 / (50.0 * 1024.0 * 1024.0)),
         ),
+        Col::Net => match p.net {
+            Some(n) => right(
+                ui,
+                fmt::bits(n.rate()),
+                theme::heat(ui, n.rate() as f32 / (5.0 * 1024.0 * 1024.0)),
+            ),
+            None => right(ui, dash.into(), None),
+        },
         Col::Publisher => text(ui, p.info.company().unwrap_or(dash)),
         Col::Description => text(ui, p.info.description().unwrap_or(dash)),
         Col::Ppid => right(

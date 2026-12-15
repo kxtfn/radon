@@ -95,6 +95,9 @@ pub struct RadonApp {
     show_details: bool,
     icons: Icons,
     last_save: Instant,
+    /// Обратный DNS создаётся при первом открытии вкладки «Сеть»
+    dns: Option<radon_core::net::Resolver>,
+    net_hist: crate::net_ui::History,
 }
 
 impl RadonApp {
@@ -128,11 +131,23 @@ impl RadonApp {
             show_details: true,
             icons: Icons::new(&cc.egui_ctx),
             last_save: Instant::now(),
+            dns: None,
+            net_hist: Default::default(),
         }
     }
 
     fn drain(&mut self) {
         while let Ok(s) = self.collector.rx.try_recv() {
+            if let Some(n) = self
+                .selected
+                .and_then(|k| s.get(k.0).filter(|p| p.key() == k))
+                .and_then(|p| p.net)
+            {
+                if self.net_hist.len() >= crate::net_ui::HISTORY_LEN {
+                    self.net_hist.pop_front();
+                }
+                self.net_hist.push_back((n.send_rate, n.recv_rate));
+            }
             self.snap = s;
         }
         while let Ok(d) = self.details.rx.try_recv() {
@@ -151,6 +166,7 @@ impl RadonApp {
         }
         self.selected = Some(k);
         self.det = None;
+        self.net_hist.clear();
         self.request_details();
     }
 
@@ -294,6 +310,10 @@ impl RadonApp {
                     }
                 }
                 Act::ToggleNode(k) => self.view.toggle(k),
+                Act::RestartAdmin => match actions::restart_as_admin() {
+                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => self.toast(format!("Не удалось перезапустить: {e}")),
+                },
                 Act::MoveColumn(c, to) => {
                     let cols = &mut self.settings.columns;
                     if let Some(from) = cols.iter().position(|x| *x == c) {
@@ -571,6 +591,12 @@ impl RadonApp {
                         .color(theme::warn(ui)),
                 );
             }
+            ui.separator();
+            ui.checkbox(&mut self.settings.reverse_dns, "Определять имена узлов в соединениях")
+                .on_hover_text("Обратный DNS для адресов на вкладке «Сеть». Это единственный сетевой запрос Radon");
+            if !self.settings.reverse_dns {
+                self.dns = None;
+            }
             if ui.button("Открыть стандартный диспетчер задач").clicked() {
                 let r = actions::open_real_taskmgr(self.elevated);
                 self.result("Не удалось открыть", r);
@@ -593,7 +619,19 @@ impl eframe::App for RadonApp {
         self.drain();
         self.icons.poll(&ctx);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        self.collector.minimized.store(minimized, Ordering::Relaxed);
+        let flags = &self.collector.flags;
+        flags.minimized.store(minimized, Ordering::Relaxed);
+        let net_tab = self.section == Section::Processes
+            && self.show_details
+            && self.selected.is_some()
+            && self.det_tab == Tab::Network;
+        let net_col = self.section == Section::Processes && self.settings.columns.contains(&Col::Net);
+        flags.want_traffic.store(net_tab || net_col, Ordering::Relaxed);
+        flags.want_conns.store(net_tab, Ordering::Relaxed);
+        if net_tab && self.settings.reverse_dns && self.dns.is_none() {
+            let c = ctx.clone();
+            self.dns = Some(radon_core::net::Resolver::new(Arc::new(move || c.request_repaint())));
+        }
         self.keyboard(&ctx);
 
         egui::Panel::left("nav")
@@ -617,7 +655,17 @@ impl eframe::App for RadonApp {
                     .default_size(390.0)
                     .size_range(280.0..=760.0)
                     .show(ui, |ui| {
-                        details_ui::show(ui, &mut self.det_tab, &snap, k, self.det.as_ref(), loading, &mut acts);
+                        details_ui::show(
+                            ui,
+                            &mut self.det_tab,
+                            &snap,
+                            k,
+                            self.det.as_ref(),
+                            loading,
+                            &self.net_hist,
+                            self.dns.as_ref(),
+                            &mut acts,
+                        );
                     });
             }
             egui::CentralPanel::default().show(ui, |ui| {
