@@ -2,9 +2,12 @@
 //!
 //! "Cache" matches the standard Task Manager: the standby list plus modified pages.
 //! PDH provides them (`\Memory\Standby Cache *`, `\Memory\Modified Page List Bytes`) without administrator rights.
+//! Totals and commit come from `GlobalMemoryStatusEx`, pools from PDH: `GetPerformanceInfo` gives
+//! the same numbers but walks every process and costs about 4 ms per call.
 
-use windows::Win32::System::ProcessStatus::PERFORMANCE_INFORMATION;
-use windows::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
+use windows::Win32::System::SystemInformation::{
+    GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+};
 
 use super::pdh::{Counter, Query};
 
@@ -37,6 +40,8 @@ pub fn installed() -> Option<u64> {
 
 pub(crate) struct MemSampler {
     cache: [Option<Counter>; 4],
+    paged: Option<Counter>,
+    nonpaged: Option<Counter>,
 }
 
 impl MemSampler {
@@ -48,25 +53,34 @@ impl MemSampler {
                 q.add("\\Memory\\Standby Cache Core Bytes"),
                 q.add("\\Memory\\Modified Page List Bytes"),
             ],
+            paged: q.add("\\Memory\\Pool Paged Bytes"),
+            nonpaged: q.add("\\Memory\\Pool Nonpaged Bytes"),
         }
     }
 
-    pub fn sample(&self, q: &Query, pi: &PERFORMANCE_INFORMATION) -> MemSample {
-        let page = pi.PageSize as u64;
+    pub fn sample(&self, q: &Query) -> MemSample {
+        let mut ms = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = GlobalMemoryStatusEx(&mut ms);
+        }
         let mut cached = None;
         for c in self.cache {
             if let Some(v) = q.value(c) {
                 *cached.get_or_insert(0) += v as u64;
             }
         }
+        // "Page file" in MEMORYSTATUSEX is the commit charge: the limit and what is left of it.
         MemSample {
-            total: pi.PhysicalTotal as u64 * page,
-            available: pi.PhysicalAvailable as u64 * page,
+            total: ms.ullTotalPhys,
+            available: ms.ullAvailPhys,
             cached,
-            commit: pi.CommitTotal as u64 * page,
-            commit_limit: pi.CommitLimit as u64 * page,
-            paged_pool: pi.KernelPaged as u64 * page,
-            nonpaged_pool: pi.KernelNonpaged as u64 * page,
+            commit: ms.ullTotalPageFile.saturating_sub(ms.ullAvailPageFile),
+            commit_limit: ms.ullTotalPageFile,
+            paged_pool: q.value(self.paged).unwrap_or(0.0) as u64,
+            nonpaged_pool: q.value(self.nonpaged).unwrap_or(0.0) as u64,
         }
     }
 }

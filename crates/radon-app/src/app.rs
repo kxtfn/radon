@@ -1270,6 +1270,8 @@ impl eframe::App for RadonApp {
         let ctx = ui.ctx().clone();
         self.drain();
         self.icons.poll(&ctx);
+        // The System page keeps sampling in the background (not while minimized).
+        self.system.tick(&ctx, self.section == Section::System);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let flags = &self.collector.flags;
         if flags.minimized.swap(minimized, Ordering::Relaxed) && !minimized {
@@ -1419,7 +1421,7 @@ impl eframe::App for RadonApp {
         } else if self.section == Section::System {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(t.bg))
-                .show(ui, |ui| self.system.show(ui));
+                .show(ui, |ui| self.system.show(ui, &mut self.settings.system));
         } else {
             let text = self.section.planned();
             egui::CentralPanel::default()

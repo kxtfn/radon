@@ -132,7 +132,7 @@ pub fn disks() -> Vec<DiskInfo> {
 }
 
 /// Volumes with drive letters: (disk number, volume).
-fn volumes() -> Vec<(u32, Volume)> {
+pub(crate) fn volumes() -> Vec<(u32, Volume)> {
     let mut out = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
     let mut buf = vec![0u64; 8];

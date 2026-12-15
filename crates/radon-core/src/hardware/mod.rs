@@ -1,10 +1,10 @@
 //! The "PC Status" section: processor, memory, graphics cards, disks, network, battery, system.
 //!
-//! Everything is collected on a single background thread, [`HwWorker`], and only while the section is visible:
-//! the UI calls [`HwWorker::touch`] every frame, and if there were no touches
-//! for more than two intervals (but at least 2 s), the thread sleeps until the next touch.
+//! Everything is collected on a single background thread, [`HwWorker`], while the window is open
+//! and not minimized: the UI tells it the [`Mode`] every frame. While another section is shown
+//! the thread keeps sampling (so the graphs have no holes), but wakes the UI only rarely.
 //! Constant information (processor model, SMBIOS, GPU names, disk models,
-//! Windows version) is read once, when the section is first opened.
+//! Windows version) is read once, when the thread starts.
 
 pub mod battery;
 pub mod cpu;
@@ -21,17 +21,23 @@ mod nvml;
 mod pdh;
 mod reg;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
 use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
-/// How many points each history series holds (15 minutes at one update per second).
-pub const HISTORY: usize = 900;
+/// How long the history is kept: the longest graph span, 15 minutes.
+pub const HISTORY_MS: u64 = 15 * 60 * 1000;
+
+/// Milliseconds since Windows started, including time spent in sleep and hibernation:
+/// the time base of [`Sample::tick`], so a sleep shows up as a gap of the right length.
+pub fn tick_ms() -> u64 {
+    unsafe { GetTickCount64() }
+}
 
 /// Information that does not change while the program is running.
 #[derive(Debug, Default)]
@@ -51,13 +57,17 @@ pub struct StaticInfo {
 /// A single sample.
 #[derive(Debug)]
 pub struct Sample {
-    pub at: Instant,
+    /// When the sample was taken, [`tick_ms`]
+    pub tick: u64,
     /// System uptime, s
     pub uptime: u64,
     pub cpu: cpu::CpuSample,
     pub mem: memory::MemSample,
     /// In the same order as [`StaticInfo::gpus`]
     pub gpus: Vec<gpu::GpuSample>,
+    /// False: the GPUs were not read this time (in the background they are read less often),
+    /// `gpus` repeats the previous values
+    pub gpus_fresh: bool,
     /// In the same order as [`StaticInfo::disks`]
     pub disks: Vec<disk::DiskSample>,
     /// Active network adapters
@@ -70,28 +80,49 @@ pub enum Msg {
     Sample(Box<Sample>),
 }
 
+/// What the collecting thread should do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// The window is minimized (or not shown yet): sleep.
+    Off,
+    /// The window is open on another section: keep the history going, wake the UI rarely.
+    Background,
+    /// The section is on screen: wake the UI after every sample.
+    Visible,
+}
+
+impl Mode {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Mode::Background,
+            2 => Mode::Visible,
+            _ => Mode::Off,
+        }
+    }
+}
+
+/// In the background the UI is woken once per this many samples, only to take them out of the
+/// channel (the history lives in the UI).
+const BACKGROUND_NOTIFY: u32 = 10;
+
 struct Shared {
-    /// Time of the last touch, ms since [`epoch`]
-    touched: AtomicU64,
-    /// The thread is waiting for a touch
+    mode: AtomicU8,
+    /// The thread is waiting for a wake-up
     sleeping: AtomicBool,
     interval_ms: AtomicU64,
 }
 
-fn now_ms() -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
-}
-
 impl Shared {
-    fn visible(&self) -> bool {
-        let iv = self.interval_ms.load(Ordering::SeqCst);
-        let window = (iv * 2 + 500).max(2000);
-        now_ms().saturating_sub(self.touched.load(Ordering::SeqCst)) < window
+    fn mode(&self) -> Mode {
+        Mode::from_u8(self.mode.load(Ordering::SeqCst))
     }
 }
 
 /// Background thread of the "PC Status" section.
+///
+/// It samples while the window is open and not minimized, whichever section is shown (as the
+/// standard Task Manager does), so the graphs have no holes when the user comes back.
+/// While the window is minimized the thread sleeps.
 pub struct HwWorker {
     rx: Receiver<Msg>,
     wake: Sender<()>,
@@ -99,9 +130,9 @@ pub struct HwWorker {
 }
 
 impl HwWorker {
-    pub fn spawn(interval: Duration, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub fn spawn(interval: Duration, mode: Mode, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let shared = Arc::new(Shared {
-            touched: AtomicU64::new(now_ms()),
+            mode: AtomicU8::new(mode as u8),
             sleeping: AtomicBool::new(false),
             interval_ms: AtomicU64::new(interval.as_millis().max(250) as u64),
         });
@@ -129,10 +160,10 @@ impl HwWorker {
         Self { rx, wake, shared }
     }
 
-    /// The section is visible in this frame.
-    pub fn touch(&self) {
-        self.shared.touched.store(now_ms(), Ordering::SeqCst);
-        if self.shared.sleeping.load(Ordering::SeqCst) {
+    /// Called every frame with the current state of the window and the section.
+    pub fn set_mode(&self, mode: Mode) {
+        let old = Mode::from_u8(self.shared.mode.swap(mode as u8, Ordering::SeqCst));
+        if old != mode && self.shared.sleeping.load(Ordering::SeqCst) {
             let _ = self.wake.send(());
         }
     }
@@ -151,18 +182,20 @@ impl HwWorker {
 /// Ok(()) means the channel is closed and the thread can finish.
 fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + Send + Sync)) {
     let mut sampler: Option<Sampler> = None;
+    // Samples sent since the UI was last woken.
+    let mut unseen = 0u32;
     loop {
-        if !sh.visible() {
-            // Go to sleep. Re-check after the flag: a touch could have arrived in between.
+        if sh.mode() == Mode::Off {
+            // Go to sleep. Re-check after the flag: the mode could have changed in between.
             sh.sleeping.store(true, Ordering::SeqCst);
-            if !sh.visible() && wake.recv().is_err() {
+            if sh.mode() == Mode::Off && wake.recv().is_err() {
                 return;
             }
             sh.sleeping.store(false, Ordering::SeqCst);
             while wake.try_recv().is_ok() {}
             // After a pause the first sample is a reference point, otherwise it would average over the whole pause.
             if let Some(s) = &mut sampler {
-                s.sample();
+                s.sample(false);
             }
             continue;
         }
@@ -177,7 +210,7 @@ fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + 
                 sampler.insert(s)
             }
         };
-        // Wait for the interval; a closed touch channel means the app is shutting down.
+        // Wait for the interval; a closed wake channel means the app is shutting down.
         let deadline = Instant::now() + Duration::from_millis(sh.interval_ms.load(Ordering::SeqCst));
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -189,29 +222,49 @@ fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + 
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
-        let sample = s.sample();
+        let sample = s.sample(sh.mode() != Mode::Visible);
         if tx.send(Msg::Sample(Box::new(sample))).is_err() {
             return;
         }
-        notify();
+        unseen += 1;
+        if sh.mode() == Mode::Visible || unseen >= BACKGROUND_NOTIFY {
+            unseen = 0;
+            notify();
+        }
     }
 }
 
-/// Everything that lives on the collection thread: the PDH query and previous counter values.
+/// In the background the GPU is read once per this many samples: its PDH counters
+/// (`GPU Engine(*)` has an instance per process and engine) are the most expensive source.
+const GPU_BACKGROUND_EVERY: u64 = 3;
+/// The network adapter list and addresses are re-read once per this many samples
+/// (`GetAdaptersAddresses` is slow); in the background less often.
+const NET_REFRESH: u32 = 10;
+const NET_REFRESH_BACKGROUND: u32 = 30;
+
+/// Everything that lives on the collection thread: the PDH queries and previous counter values.
 struct Sampler {
     st: Arc<StaticInfo>,
+    /// Processor, memory and disk counters
     q: pdh::Query,
+    /// GPU counters: a separate query, so that in the background it can be collected less often
+    gq: pdh::Query,
     cpu: cpu::CpuSampler,
     mem: memory::MemSampler,
     gpu: gpu::GpuSampler,
     disk: disk::DiskSampler,
     net: netif::NetSampler,
     battery: Option<battery::BatteryDev>,
+    ticks: u64,
+    /// Last values of the sources that are skipped in the background
+    counts: Option<(u32, u32, u32)>,
+    gpus: Vec<gpu::GpuSample>,
 }
 
 impl Sampler {
     fn new() -> (Arc<StaticInfo>, Self) {
         let mut q = pdh::Query::open();
+        let mut gq = pdh::Query::open();
         let (bat_info, bat_dev) = match battery::open() {
             Some((i, d)) => (Some(i), d),
             None => (None, None),
@@ -227,49 +280,200 @@ impl Sampler {
         });
         let cpu = cpu::CpuSampler::new(&mut q, st.cpu.threads);
         let mem = memory::MemSampler::new(&mut q);
-        let gpu = gpu::GpuSampler::new(&mut q, &st.gpus);
+        let gpu = gpu::GpuSampler::new(&mut gq, &st.gpus);
         let disk = disk::DiskSampler::new(&mut q, &st.disks);
         let mut s = Self {
             st: st.clone(),
             q,
+            gq,
             cpu,
             mem,
             gpu,
             disk,
             net: netif::NetSampler::default(),
             battery: bat_dev,
+            ticks: 0,
+            counts: None,
+            gpus: Vec::new(),
         };
         // Reference point for rate counters.
-        s.sample();
+        s.sample(false);
         (st, s)
     }
 
-    fn sample(&mut self) -> Sample {
+    /// `light`: the section is not on screen, skip or thin out the expensive sources.
+    fn sample(&mut self, light: bool) -> Sample {
         self.q.collect();
-        let mut pi = PERFORMANCE_INFORMATION {
-            cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
-            ..Default::default()
-        };
-        unsafe {
-            let _ = GetPerformanceInfo(&mut pi, pi.cb);
+        // Process, thread and handle counts are only shown as figures, never graphed:
+        // `GetPerformanceInfo` walks every process (about 4 ms), so it is skipped in the background.
+        if !light || self.counts.is_none() {
+            let mut pi = PERFORMANCE_INFORMATION {
+                cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetPerformanceInfo(&mut pi, pi.cb) }.is_ok() {
+                self.counts = Some((pi.ProcessCount, pi.ThreadCount, pi.HandleCount));
+            }
         }
         let mut cpu = self.cpu.sample(&self.q, self.st.cpu.base_mhz);
-        cpu.processes = pi.ProcessCount;
-        cpu.threads = pi.ThreadCount;
-        cpu.handles = pi.HandleCount;
+        (cpu.processes, cpu.threads, cpu.handles) = self.counts.unwrap_or_default();
+        let gpus_fresh = !light || self.ticks.is_multiple_of(GPU_BACKGROUND_EVERY) || self.gpus.is_empty();
+        if gpus_fresh {
+            self.gq.collect();
+            self.gpus = self.gpu.sample(&mut self.gq, &self.st.gpus);
+        }
+        self.ticks += 1;
+        let tick = tick_ms();
         Sample {
-            at: Instant::now(),
-            uptime: unsafe { GetTickCount64() } / 1000,
+            tick,
+            uptime: tick / 1000,
             cpu,
-            mem: self.mem.sample(&self.q, &pi),
-            gpus: self.gpu.sample(&mut self.q, &self.st.gpus),
+            mem: self.mem.sample(&self.q),
+            gpus: self.gpus.clone(),
+            gpus_fresh,
             disks: self.disk.sample(&mut self.q, &self.st.disks),
-            nets: self.net.sample(),
+            nets: self
+                .net
+                .sample(if light { NET_REFRESH_BACKGROUND } else { NET_REFRESH }),
             battery: self
                 .st
                 .battery
                 .is_some()
                 .then(|| battery::sample(self.battery.as_ref())),
         }
+    }
+}
+
+/// What one sample costs, by source: `cargo test -p radon-core --release -- --ignored --nocapture sampling_cost`.
+/// CPU time of this thread, from `QueryThreadCycleTime` (exact cycle counts, converted to time
+/// with a busy-loop calibration).
+#[cfg(test)]
+mod cost {
+    use super::*;
+    use windows::Win32::System::Threading::GetCurrentThread;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryThreadCycleTime(thread: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
+    }
+
+    fn cycles() -> u64 {
+        let mut c = 0u64;
+        unsafe {
+            QueryThreadCycleTime(GetCurrentThread().0, &mut c);
+        }
+        c
+    }
+
+    #[test]
+    #[ignore]
+    fn sampling_cost() {
+        // Cycles per microsecond of this thread.
+        let (c0, t0) = (cycles(), Instant::now());
+        while t0.elapsed() < Duration::from_millis(300) {
+            std::hint::black_box(0u64);
+        }
+        let per_us = (cycles() - c0) as f64 / t0.elapsed().as_micros() as f64;
+        const N: u32 = 60;
+        let measure = |name: &str, f: &mut dyn FnMut()| {
+            f();
+            let mut total = 0u64;
+            for _ in 0..N {
+                std::thread::sleep(Duration::from_millis(100));
+                let c = cycles();
+                f();
+                total += cycles() - c;
+            }
+            println!("{name:<34} {:>8.0} us/sample", total as f64 / N as f64 / per_us);
+        };
+        let (st, mut s) = Sampler::new();
+        println!(
+            "gpus {} disks {} battery {}",
+            st.gpus.len(),
+            st.disks.len(),
+            st.battery.is_some()
+        );
+        measure("full sample (section visible)", &mut || {
+            s.sample(false);
+        });
+        measure("light sample (background)", &mut || {
+            s.sample(true);
+        });
+        measure("  PDH collect (CPU, memory, disk)", &mut || s.q.collect());
+        measure("  PDH collect (GPU)", &mut || s.gq.collect());
+        let mut gq = pdh::Query::open();
+        let mut g = gpu::GpuSampler::new(&mut gq, &st.gpus);
+        measure("  GPU: PDH engines+memory, sensors", &mut || {
+            gq.collect();
+            g.sample(&mut gq, &st.gpus);
+        });
+        let mut eq = pdh::Query::open();
+        let e = eq.add("\\GPU Engine(*)\\Utilization Percentage");
+        measure("    PDH GPU Engine(*) only", &mut || {
+            eq.collect();
+            eq.each(e, |_, _| {});
+        });
+        let mut empty = pdh::Query::open();
+        let mut g2 = gpu::GpuSampler::new(&mut pdh::Query::open(), &st.gpus);
+        measure("    GPU sensors (KMT/NVML) only", &mut || {
+            g2.sample(&mut empty, &st.gpus);
+        });
+        let mut rq = pdh::Query::open();
+        let mut c = cpu::CpuSampler::new(&mut rq, st.cpu.threads);
+        let m = memory::MemSampler::new(&mut rq);
+        let mut d = disk::DiskSampler::new(&mut rq, &st.disks);
+        measure("  CPU+memory+disk (PDH + NT)", &mut || {
+            rq.collect();
+            let mut pi = PERFORMANCE_INFORMATION {
+                cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
+                ..Default::default()
+            };
+            unsafe {
+                let _ = GetPerformanceInfo(&mut pi, pi.cb);
+            }
+            c.sample(&rq, st.cpu.base_mhz);
+            m.sample(&rq);
+            d.sample(&mut rq, &st.disks);
+        });
+        measure("    GetPerformanceInfo", &mut || {
+            let mut pi = PERFORMANCE_INFORMATION {
+                cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
+                ..Default::default()
+            };
+            unsafe {
+                let _ = GetPerformanceInfo(&mut pi, pi.cb);
+            }
+        });
+        let mut cq = pdh::Query::open();
+        let mut c2 = cpu::CpuSampler::new(&mut cq, st.cpu.threads);
+        measure("    CPU (NT + PDH perf)", &mut || {
+            cq.collect();
+            c2.sample(&cq, st.cpu.base_mhz);
+        });
+        let mut mq = pdh::Query::open();
+        memory::MemSampler::new(&mut mq);
+        measure("    PDH memory cache", &mut || mq.collect());
+        let mut dq = pdh::Query::open();
+        let mut d2 = disk::DiskSampler::new(&mut dq, &st.disks);
+        measure("    disk (PDH + volumes)", &mut || {
+            dq.collect();
+            d2.sample(&mut dq, &st.disks);
+        });
+        measure("    disk volumes (every 10th)", &mut || {
+            disk::volumes();
+        });
+        let mut n = netif::NetSampler::default();
+        measure("  network (list every 10th)", &mut || {
+            n.sample(NET_REFRESH);
+        });
+        measure("  network (list every 30th)", &mut || {
+            n.sample(NET_REFRESH_BACKGROUND);
+        });
+        let bat = battery::open();
+        measure("  battery", &mut || {
+            if let Some((_, dev)) = &bat {
+                battery::sample(dev.as_ref());
+            }
+        });
     }
 }
