@@ -8,6 +8,7 @@ use egui_extras::{Column, TableBuilder};
 use radon_core::collector::{Proc, Snapshot};
 use serde::{Deserialize, Serialize};
 
+use crate::icons_ui::Icons;
 use crate::{fmt, theme};
 
 pub type Key = (u32, i64);
@@ -18,6 +19,7 @@ pub enum Col {
     Pid,
     Status,
     Cpu,
+    Gpu,
     Memory,
     Disk,
     Publisher,
@@ -34,11 +36,12 @@ pub enum Col {
 }
 
 impl Col {
-    pub const ALL: [Col; 17] = [
+    pub const ALL: [Col; 18] = [
         Col::Name,
         Col::Pid,
         Col::Status,
         Col::Cpu,
+        Col::Gpu,
         Col::Memory,
         Col::Disk,
         Col::Publisher,
@@ -53,7 +56,7 @@ impl Col {
         Col::StartTime,
         Col::Path,
     ];
-    pub const DEFAULT: [Col; 7] = [Col::Name, Col::Pid, Col::Status, Col::Cpu, Col::Memory, Col::Disk, Col::Publisher];
+    pub const DEFAULT: [Col; 6] = [Col::Name, Col::Status, Col::Cpu, Col::Gpu, Col::Memory, Col::Disk];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -61,6 +64,7 @@ impl Col {
             Col::Pid => "PID",
             Col::Status => "Состояние",
             Col::Cpu => "ЦП",
+            Col::Gpu => "ГП",
             Col::Memory => "Память",
             Col::Disk => "Диск",
             Col::Publisher => "Издатель",
@@ -82,15 +86,18 @@ impl Col {
             Col::Memory => Some("Частный рабочий набор: память, которую занимает только этот процесс"),
             Col::Disk => Some("Чтение и запись файлов, включая файловый кэш"),
             Col::Cpu => Some("Доля всех логических процессоров"),
+            Col::Gpu => {
+                Some("Видеокарта: самая высокая нагрузка процесса на один из её блоков (3D, видео, копирование)")
+            }
             _ => None,
         }
     }
 
-    fn width(self) -> f32 {
+    pub fn width(self) -> f32 {
         match self {
             Col::Name => 230.0,
             Col::Pid | Col::Ppid | Col::Session | Col::Bits | Col::Threads => 70.0,
-            Col::Cpu => 70.0,
+            Col::Cpu | Col::Gpu => 70.0,
             Col::Memory | Col::Disk | Col::Handles => 90.0,
             Col::Status | Col::Elevated => 100.0,
             Col::Publisher | Col::Description | Col::User => 170.0,
@@ -102,13 +109,24 @@ impl Col {
     fn numeric(self) -> bool {
         matches!(
             self,
-            Col::Pid | Col::Cpu | Col::Memory | Col::Disk | Col::Ppid | Col::Threads | Col::Handles | Col::Session
+            Col::Pid
+                | Col::Cpu
+                | Col::Gpu
+                | Col::Memory
+                | Col::Disk
+                | Col::Ppid
+                | Col::Threads
+                | Col::Handles
+                | Col::Session
         )
     }
 
     /// Новый столбец сортировки: числа — по убыванию, текст — по возрастанию.
     pub fn default_desc(self) -> bool {
-        matches!(self, Col::Cpu | Col::Memory | Col::Disk | Col::Threads | Col::Handles | Col::StartTime)
+        matches!(
+            self,
+            Col::Cpu | Col::Gpu | Col::Memory | Col::Disk | Col::Threads | Col::Handles | Col::StartTime
+        )
     }
 }
 
@@ -135,6 +153,10 @@ pub struct ProcView {
     key: Option<ViewKey>,
     pub collapsed: HashSet<Key>,
     collapsed_ver: u64,
+    /// Перетаскиваемый заголовок столбца
+    drag: Option<Col>,
+    /// Прямоугольники заголовков прошлого кадра — для расчёта места вставки
+    header_rects: Vec<(Col, egui::Rect)>,
 }
 
 /// Что пользователь сделал в таблице за кадр.
@@ -151,6 +173,10 @@ pub enum Act {
     SortBy(Col),
     ToggleColumn(Col),
     ToggleNode(Key),
+    /// Переставить столбец на позицию (индекс в списке до перестановки)
+    MoveColumn(Col, usize),
+    /// Пользователь изменил ширину столбца
+    ColumnWidth(Col, f32),
 }
 
 impl ProcView {
@@ -185,7 +211,11 @@ impl ProcView {
         if !q.is_empty() || !s.tree {
             let mut idx: Vec<usize> = (0..snap.procs.len()).filter(|&i| matches(&snap.procs[i], &q)).collect();
             idx.sort_by(cmp);
-            self.rows.extend(idx.into_iter().map(|idx| Row { idx, depth: 0, has_children: false }));
+            self.rows.extend(idx.into_iter().map(|idx| Row {
+                idx,
+                depth: 0,
+                has_children: false,
+            }));
         } else {
             let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
             let mut roots = Vec::new();
@@ -202,11 +232,16 @@ impl ProcView {
             let mut stack: Vec<(usize, u16)> = roots.into_iter().rev().map(|i| (i, 0)).collect();
             while let Some((i, d)) = stack.pop() {
                 let kids = children.get(&i);
-                self.rows.push(Row { idx: i, depth: d, has_children: kids.is_some() });
+                self.rows.push(Row {
+                    idx: i,
+                    depth: d,
+                    has_children: kids.is_some(),
+                });
                 if let Some(k) = kids
-                    && !self.collapsed.contains(&snap.procs[i].key()) {
-                        stack.extend(k.iter().rev().map(|&c| (c, d + 1)));
-                    }
+                    && !self.collapsed.contains(&snap.procs[i].key())
+                {
+                    stack.extend(k.iter().rev().map(|&c| (c, d + 1)));
+                }
             }
         }
         self.key = Some(key);
@@ -233,19 +268,22 @@ impl ProcView {
         search: &str,
         selected: Option<Key>,
         scroll_to: Option<usize>,
+        icons: &mut Icons,
         acts: &mut Vec<Act>,
     ) {
         self.rebuild(snap, s, search);
         let cols: Vec<Col> = s.columns.clone();
         let tree = s.tree && search.trim().is_empty();
+        // Состояние ширин egui хранит по номеру столбца, поэтому id таблицы зависит от порядка:
+        // после перестановки ширины берутся из настроек, а не «съезжают» на соседей.
         let mut tb = TableBuilder::new(ui)
-            .id_salt("procs")
-            .striped(true)
+            .id_salt(("procs", &cols))
+            .striped(false)
             .resizable(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
         for (i, c) in cols.iter().enumerate() {
-            let w = c.width();
+            let w = s.widths.get(c).copied().unwrap_or_else(|| c.width());
             tb = tb.column(if i + 1 == cols.len() {
                 Column::remainder().at_least(60.0).clip(true)
             } else {
@@ -257,34 +295,64 @@ impl ProcView {
         }
 
         let mem_scale = (snap.mem_total as f32 * 0.08).max(1.0);
-        tb.header(26.0, |mut h| {
+        let mut rects: Vec<(Col, egui::Rect)> = Vec::with_capacity(cols.len());
+        let prev_rects = std::mem::take(&mut self.header_rects);
+        let drag = &mut self.drag;
+        tb.header(28.0, |mut h| {
             for &c in &cols {
                 h.col(|ui| {
-                    let arrow = if s.sort == c { if s.sort_desc { " ↓" } else { " ↑" } } else { "" };
-                    let text = RichText::new(format!("{}{arrow}", c.title())).strong();
-                    let layout = if c.numeric() { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
+                    let rect = ui.max_rect();
+                    rects.push((c, rect));
+                    // Края оставляем свободными: там ручки изменения ширины.
+                    let hit = rect.shrink2(egui::vec2(6.0, 0.0));
+                    let mut r = ui.interact(hit, ui.scope_id().with(("hdr", c)), Sense::click_and_drag());
+                    let active = s.sort == c;
+                    let arrow = if active {
+                        if s.sort_desc { " ↓" } else { " ↑" }
+                    } else {
+                        ""
+                    };
+                    let mut text = RichText::new(format!("{}{arrow}", c.title())).small();
+                    text = if active {
+                        text.strong()
+                    } else {
+                        text.color(ui.visuals().weak_text_color())
+                    };
+                    let layout = if c.numeric() {
+                        Layout::right_to_left(Align::Center)
+                    } else {
+                        Layout::left_to_right(Align::Center)
+                    };
                     ui.with_layout(layout, |ui| {
-                        let mut r = ui.add(egui::Label::new(text).sense(Sense::click()).selectable(false));
-                        if let Some(hint) = c.hint() {
-                            r = r.on_hover_text(hint);
-                        }
-                        if r.clicked() {
-                            acts.push(Act::SortBy(c));
-                        }
-                        r.context_menu(|ui| columns_menu(ui, &cols, acts));
+                        ui.add(egui::Label::new(text).selectable(false));
                     });
+                    if let Some(hint) = c.hint() {
+                        r = r.on_hover_text(hint);
+                    }
+                    if r.clicked() {
+                        acts.push(Act::SortBy(c));
+                    }
+                    if r.drag_started() {
+                        *drag = Some(c);
+                    }
+                    if r.drag_stopped()
+                        && let (Some(from), Some(pos)) = (drag.take(), r.interact_pointer_pos())
+                    {
+                        acts.push(Act::MoveColumn(from, drop_index(&prev_rects, pos.x)));
+                    }
+                    r.context_menu(|ui| columns_menu(ui, &cols, acts));
                 });
             }
         })
         .body(|body| {
-            body.rows(24.0, self.rows.len(), |mut row| {
+            body.rows(26.0, self.rows.len(), |mut row| {
                 let r = self.rows[row.index()];
                 let p = &snap.procs[r.idx];
                 let key = p.key();
                 row.set_selected(selected == Some(key));
                 for &c in &cols {
                     row.col(|ui| {
-                        cell(ui, c, p, r, tree, mem_scale, &self.collapsed, acts);
+                        cell(ui, c, p, r, tree, mem_scale, &self.collapsed, icons, acts);
                     });
                 }
                 let resp = row.response();
@@ -294,7 +362,65 @@ impl ProcView {
                 resp.context_menu(|ui| process_menu(ui, p, acts));
             });
         });
+
+        // Ширины столбцов (кроме последнего, он тянется на остаток) — в настройки.
+        for (i, (c, rect)) in rects.iter().enumerate() {
+            if i + 1 < rects.len() {
+                let saved = s.widths.get(c).copied().unwrap_or_else(|| c.width());
+                if (saved - rect.width()).abs() > 0.5 {
+                    acts.push(Act::ColumnWidth(*c, rect.width()));
+                }
+            }
+        }
+
+        // Пока тянем заголовок: «призрак» у курсора и линия места вставки.
+        if let Some(c) = self.drag {
+            if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("col-drag"),
+                ));
+                let accent = ui.visuals().selection.stroke.color;
+                if let Some(first) = rects.first() {
+                    let i = drop_index(&rects, pos.x);
+                    let x = rects
+                        .get(i)
+                        .map(|r| r.1.left())
+                        .unwrap_or_else(|| rects.last().unwrap().1.right());
+                    let top = first.1.top();
+                    painter.line_segment(
+                        [egui::pos2(x, top), egui::pos2(x, top + 28.0)],
+                        egui::Stroke::new(2.0, accent),
+                    );
+                }
+                let galley = painter.layout_no_wrap(
+                    c.title().to_string(),
+                    egui::FontId::proportional(12.0),
+                    ui.visuals().strong_text_color(),
+                );
+                let rect =
+                    egui::Rect::from_min_size(pos + egui::vec2(12.0, 4.0), galley.size() + egui::vec2(12.0, 6.0));
+                painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+                painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+                painter.galley(
+                    rect.min + egui::vec2(6.0, 3.0),
+                    galley,
+                    ui.visuals().strong_text_color(),
+                );
+            }
+            if !ui.ctx().input(|i| i.pointer.any_down()) {
+                self.drag = None;
+            }
+        }
+        self.header_rects = rects;
     }
+}
+
+/// Куда вставить столбец, если отпустить его в точке x: перед первым столбцом,
+/// чья середина правее x, или в конец.
+fn drop_index(rects: &[(Col, egui::Rect)], x: f32) -> usize {
+    rects.iter().position(|(_, r)| x < r.center().x).unwrap_or(rects.len())
 }
 
 fn matches(p: &Proc, q: &str) -> bool {
@@ -310,13 +436,16 @@ fn matches(p: &Proc, q: &str) -> bool {
 
 fn compare(a: &Proc, b: &Proc, c: Col) -> Ordering {
     let s = |x: Option<&str>, y: Option<&str>| {
-        x.unwrap_or("\u{10FFFF}").to_lowercase().cmp(&y.unwrap_or("\u{10FFFF}").to_lowercase())
+        x.unwrap_or("\u{10FFFF}")
+            .to_lowercase()
+            .cmp(&y.unwrap_or("\u{10FFFF}").to_lowercase())
     };
     match c {
         Col::Name => a.raw.name.to_lowercase().cmp(&b.raw.name.to_lowercase()),
         Col::Pid => a.raw.pid.cmp(&b.raw.pid),
         Col::Status => a.raw.suspended.cmp(&b.raw.suspended),
-        Col::Cpu => a.cpu.partial_cmp(&b.cpu).unwrap_or(Ordering::Equal),
+        Col::Cpu => a.cpu.total_cmp(&b.cpu),
+        Col::Gpu => a.gpu.total_cmp(&b.gpu),
         Col::Memory => a.raw.private_ws.cmp(&b.raw.private_ws),
         Col::Disk => a.io_rate.cmp(&b.io_rate),
         Col::Publisher => s(a.info.company(), b.info.company()),
@@ -341,7 +470,17 @@ pub fn display_name(p: &Proc) -> &str {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cell(ui: &mut egui::Ui, c: Col, p: &Proc, r: Row, tree: bool, mem_scale: f32, collapsed: &HashSet<Key>, acts: &mut Vec<Act>) {
+fn cell(
+    ui: &mut egui::Ui,
+    c: Col,
+    p: &Proc,
+    r: Row,
+    tree: bool,
+    mem_scale: f32,
+    collapsed: &HashSet<Key>,
+    icons: &mut Icons,
+    acts: &mut Vec<Act>,
+) {
     let right = |ui: &mut egui::Ui, text: String, heat: Option<egui::Color32>| {
         if let Some(col) = heat {
             let rect = ui.max_rect().expand2(egui::vec2(4.0, 2.0));
@@ -357,16 +496,27 @@ fn cell(ui: &mut egui::Ui, c: Col, p: &Proc, r: Row, tree: bool, mem_scale: f32,
     let dash = "—";
     match c {
         Col::Name => {
-            ui.add_space(r.depth as f32 * 14.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space(r.depth as f32 * 16.0);
             if r.has_children {
                 let open = !collapsed.contains(&p.key());
-                let b = ui.add(egui::Button::new(if open { "▾" } else { "▸" }).frame(false).small());
+                let glyph = if open {
+                    theme::icon::CHEVRON_DOWN
+                } else {
+                    theme::icon::CHEVRON_RIGHT
+                };
+                let b = ui.add(
+                    egui::Button::new(theme::icon_text(glyph, 9.0).color(ui.visuals().weak_text_color()))
+                        .frame(false)
+                        .min_size(egui::vec2(12.0, 12.0)),
+                );
                 if b.clicked() {
                     acts.push(Act::ToggleNode(p.key()));
                 }
             } else if tree {
-                ui.add_space(14.0);
+                ui.add_space(12.0);
             }
+            icons.show(ui, p.info.path.as_deref());
             text(ui, display_name(p));
         }
         Col::Pid => right(ui, p.raw.pid.to_string(), None),
@@ -378,24 +528,47 @@ fn cell(ui: &mut egui::Ui, c: Col, p: &Proc, r: Row, tree: bool, mem_scale: f32,
             }
         }
         Col::Cpu => right(ui, fmt::pct(p.cpu), theme::heat(ui, p.cpu / 25.0)),
-        Col::Memory => right(ui, fmt::bytes(p.raw.private_ws), theme::heat(ui, p.raw.private_ws as f32 / mem_scale)),
-        Col::Disk => right(ui, fmt::rate(p.io_rate), theme::heat(ui, p.io_rate as f32 / (50.0 * 1024.0 * 1024.0))),
+        Col::Gpu => right(ui, fmt::pct(p.gpu), theme::heat(ui, p.gpu / 50.0)),
+        Col::Memory => right(
+            ui,
+            fmt::bytes(p.raw.private_ws),
+            theme::heat(ui, p.raw.private_ws as f32 / mem_scale),
+        ),
+        Col::Disk => right(
+            ui,
+            fmt::rate(p.io_rate),
+            theme::heat(ui, p.io_rate as f32 / (50.0 * 1024.0 * 1024.0)),
+        ),
         Col::Publisher => text(ui, p.info.company().unwrap_or(dash)),
         Col::Description => text(ui, p.info.description().unwrap_or(dash)),
-        Col::Ppid => right(ui, if p.raw.pid <= 4 { dash.into() } else { p.raw.ppid.to_string() }, None),
+        Col::Ppid => right(
+            ui,
+            if p.raw.pid <= 4 {
+                dash.into()
+            } else {
+                p.raw.ppid.to_string()
+            },
+            None,
+        ),
         Col::User => text(ui, p.info.user.as_deref().unwrap_or(dash)),
         Col::Threads => right(ui, p.raw.threads.to_string(), None),
         Col::Handles => right(ui, fmt::num(p.raw.handles as u64), None),
-        Col::Bits => text(ui, match p.info.is_32bit {
-            Some(true) => "32 бит",
-            Some(false) => "64 бит",
-            None => dash,
-        }),
-        Col::Elevated => text(ui, match p.info.elevated {
-            Some(true) => "Да",
-            Some(false) => "Нет",
-            None => dash,
-        }),
+        Col::Bits => text(
+            ui,
+            match p.info.is_32bit {
+                Some(true) => "32 бит",
+                Some(false) => "64 бит",
+                None => dash,
+            },
+        ),
+        Col::Elevated => text(
+            ui,
+            match p.info.elevated {
+                Some(true) => "Да",
+                Some(false) => "Нет",
+                None => dash,
+            },
+        ),
         Col::Session => right(ui, p.raw.session.to_string(), None),
         Col::StartTime => text(ui, &radon_core::util::format_local_time(p.raw.create_time)),
         Col::Path => text(ui, p.info.path.as_deref().unwrap_or(dash)),
@@ -407,7 +580,10 @@ fn columns_menu(ui: &mut egui::Ui, cols: &[Col], acts: &mut Vec<Act>) {
     for c in Col::ALL {
         let mut on = cols.contains(&c);
         let enabled = c != Col::Name;
-        if ui.add_enabled(enabled, egui::Checkbox::new(&mut on, c.title())).clicked() {
+        if ui
+            .add_enabled(enabled, egui::Checkbox::new(&mut on, c.title()))
+            .clicked()
+        {
             acts.push(Act::ToggleColumn(c));
         }
     }
@@ -430,7 +606,14 @@ pub fn process_menu(ui: &mut egui::Ui, p: &Proc, acts: &mut Vec<Act>) {
         ui.close();
     }
     let susp = p.raw.suspended;
-    if ui.button(if susp { "Возобновить" } else { "Приостановить" }).clicked() {
+    if ui
+        .button(if susp {
+            "Возобновить"
+        } else {
+            "Приостановить"
+        })
+        .clicked()
+    {
         acts.push(Act::Suspend(p.raw.pid, susp));
         ui.close();
     }
@@ -446,7 +629,10 @@ pub fn process_menu(ui: &mut egui::Ui, p: &Proc, acts: &mut Vec<Act>) {
     ui.separator();
     let path = p.info.path.clone();
     let has = path.is_some();
-    if ui.add_enabled(has, egui::Button::new("Открыть расположение файла")).clicked() {
+    if ui
+        .add_enabled(has, egui::Button::new("Открыть расположение файла"))
+        .clicked()
+    {
         acts.push(Act::OpenLocation(path.clone().unwrap()));
         ui.close();
     }

@@ -5,6 +5,7 @@
 mod app;
 mod details_ui;
 mod fmt;
+mod icons_ui;
 mod procs;
 mod settings;
 mod single;
@@ -29,7 +30,11 @@ fn main() -> eframe::Result {
             .with_min_inner_size([760.0, 420.0]),
         ..Default::default()
     };
-    eframe::run_native(app::TITLE, options, Box::new(|cc| Ok(Box::new(app::RadonApp::new(cc, settings)))))
+    eframe::run_native(
+        app::TITLE,
+        options,
+        Box::new(|cc| Ok(Box::new(app::RadonApp::new(cc, settings)))),
+    )
 }
 
 /// Паники пишутся в radon.log рядом с exe.
@@ -38,7 +43,10 @@ fn install_panic_log() {
     std::panic::set_hook(Box::new(move |info| {
         if let Ok(exe) = std::env::current_exe() {
             let log = exe.with_file_name("radon.log");
-            let line = format!("[{}] {info}\n", radon_core::util::format_local_time(radon_core::util::now_filetime()));
+            let line = format!(
+                "[{}] {info}\n",
+                radon_core::util::format_local_time(radon_core::util::now_filetime())
+            );
             let _ = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)

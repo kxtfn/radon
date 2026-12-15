@@ -1,7 +1,9 @@
 //! Одна копия программы. Повторный запуск (например, ещё одно Ctrl+Shift+Esc)
 //! выводит на передний план уже открытое окно.
 
-use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, WAIT_ABANDONED, WAIT_OBJECT_0,
+};
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::core::w;
 

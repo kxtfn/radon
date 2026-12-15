@@ -5,16 +5,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Foundation::{GENERIC_READ, HANDLE, HWND};
 use windows::Win32::Security::Cryptography::Catalog::{
-    CATALOG_INFO, CryptCATAdminAcquireContext2, CryptCATAdminCalcHashFromFileHandle2,
-    CryptCATAdminEnumCatalogFromHash, CryptCATAdminReleaseCatalogContext, CryptCATAdminReleaseContext,
-    CryptCATCatalogInfoFromContext,
+    CATALOG_INFO, CryptCATAdminAcquireContext2, CryptCATAdminCalcHashFromFileHandle2, CryptCATAdminEnumCatalogFromHash,
+    CryptCATAdminReleaseCatalogContext, CryptCATAdminReleaseContext, CryptCATCatalogInfoFromContext,
 };
 use windows::Win32::Security::Cryptography::{CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW};
 use windows::Win32::Security::WinTrust::{
-    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO, WINTRUST_DATA, WINTRUST_DATA_0,
-    WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_CATALOG, WTD_CHOICE_FILE,
-    WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
-    WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
+    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+    WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_CATALOG, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -66,7 +64,13 @@ pub fn version_info(path: &str) -> Option<VersionInfo> {
         let mut ptr = std::ptr::null_mut();
         let mut len = 0u32;
         let mut langs: Vec<(u16, u16)> = Vec::new();
-        if VerQueryValueW(buf.as_ptr().cast(), w!("\\VarFileInfo\\Translation"), &mut ptr, &mut len).as_bool()
+        if VerQueryValueW(
+            buf.as_ptr().cast(),
+            w!("\\VarFileInfo\\Translation"),
+            &mut ptr,
+            &mut len,
+        )
+        .as_bool()
             && !ptr.is_null()
         {
             let n = len as usize / 4;
@@ -167,7 +171,11 @@ pub fn signature(path: &str) -> SigInfo {
         )
     };
     let Ok(file) = file else {
-        return SigInfo { status: SigStatus::NoAccess, signer: None, catalog: false };
+        return SigInfo {
+            status: SigStatus::NoAccess,
+            signer: None,
+            catalog: false,
+        };
     };
     let file = Handle(file);
 
@@ -181,13 +189,25 @@ pub fn signature(path: &str) -> SigInfo {
     let mut data = trust_data(WTD_CHOICE_FILE, WINTRUST_DATA_0 { pFile: &mut fi });
     let (code, signer) = unsafe { verify(&mut data) };
     if code != TRUST_E_NOSIGNATURE && code != TRUST_E_SUBJECT_FORM_UNKNOWN && code != TRUST_E_PROVIDER_UNKNOWN {
-        return SigInfo { status: status_from(code), signer, catalog: false };
+        return SigInfo {
+            status: status_from(code),
+            signer,
+            catalog: false,
+        };
     }
 
     // 2. Подпись через каталог (.cat) — так подписаны почти все файлы Windows.
     match unsafe { verify_catalog(&wpath, file.0) } {
-        Some((code, signer)) => SigInfo { status: status_from(code), signer, catalog: true },
-        None => SigInfo { status: SigStatus::Unsigned, signer: None, catalog: false },
+        Some((code, signer)) => SigInfo {
+            status: status_from(code),
+            signer,
+            catalog: true,
+        },
+        None => SigInfo {
+            status: SigStatus::Unsigned,
+            signer: None,
+            catalog: false,
+        },
     }
 }
 
@@ -202,7 +222,10 @@ fn status_from(code: i32) -> SigStatus {
     }
 }
 
-fn trust_data(choice: windows::Win32::Security::WinTrust::WINTRUST_DATA_UNION_CHOICE, u: WINTRUST_DATA_0) -> WINTRUST_DATA {
+fn trust_data(
+    choice: windows::Win32::Security::WinTrust::WINTRUST_DATA_UNION_CHOICE,
+    u: WINTRUST_DATA_0,
+) -> WINTRUST_DATA {
     WINTRUST_DATA {
         cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
         dwUIChoice: WTD_UI_NONE,
@@ -218,7 +241,13 @@ fn trust_data(choice: windows::Win32::Security::WinTrust::WINTRUST_DATA_UNION_CH
 /// WinVerifyTrust + имя подписавшего. Всегда закрывает состояние.
 unsafe fn verify(data: &mut WINTRUST_DATA) -> (i32, Option<String>) {
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    let code = unsafe { WinVerifyTrust(HWND(std::ptr::null_mut()), &mut action, (data as *mut WINTRUST_DATA).cast()) };
+    let code = unsafe {
+        WinVerifyTrust(
+            HWND(std::ptr::null_mut()),
+            &mut action,
+            (data as *mut WINTRUST_DATA).cast(),
+        )
+    };
     let mut signer = None;
     if !data.hWVTStateData.is_invalid() && !data.hWVTStateData.0.is_null() {
         unsafe {
@@ -240,7 +269,11 @@ unsafe fn verify(data: &mut WINTRUST_DATA) -> (i32, Option<String>) {
     }
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     unsafe {
-        WinVerifyTrust(HWND(std::ptr::null_mut()), &mut action, (data as *mut WINTRUST_DATA).cast());
+        WinVerifyTrust(
+            HWND(std::ptr::null_mut()),
+            &mut action,
+            (data as *mut WINTRUST_DATA).cast(),
+        );
     }
     (code, signer)
 }
@@ -258,8 +291,14 @@ unsafe fn verify_catalog(wpath: &[u16], file: HANDLE) -> Option<(i32, Option<Str
 unsafe fn verify_catalog_with(wpath: &[u16], file: HANDLE, alg: Option<PCWSTR>) -> Option<(i32, Option<String>)> {
     unsafe {
         let mut admin = 0isize;
-        CryptCATAdminAcquireContext2(&mut admin, Some(&DRIVER_ACTION_VERIFY), alg.unwrap_or(PCWSTR::null()), None, None)
-            .ok()?;
+        CryptCATAdminAcquireContext2(
+            &mut admin,
+            Some(&DRIVER_ACTION_VERIFY),
+            alg.unwrap_or(PCWSTR::null()),
+            None,
+            None,
+        )
+        .ok()?;
         let result = (|| {
             let mut size = 0u32;
             let _ = CryptCATAdminCalcHashFromFileHandle2(admin, file, &mut size, None, None);
@@ -272,7 +311,10 @@ unsafe fn verify_catalog_with(wpath: &[u16], file: HANDLE, alg: Option<PCWSTR>) 
             if cat == 0 {
                 return None;
             }
-            let mut ci = CATALOG_INFO { cbStruct: std::mem::size_of::<CATALOG_INFO>() as u32, ..Default::default() };
+            let mut ci = CATALOG_INFO {
+                cbStruct: std::mem::size_of::<CATALOG_INFO>() as u32,
+                ..Default::default()
+            };
             let ok = CryptCATCatalogInfoFromContext(cat, &mut ci, 0).is_ok();
             let out = if ok {
                 let tag: String = hash.iter().map(|b| format!("{b:02X}")).collect();

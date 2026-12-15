@@ -34,7 +34,15 @@ pub fn show(
         Some(p) => {
             ui.heading(display_name(p));
             let sub = p.info.description().map(str::to_string).unwrap_or_default();
-            ui.label(RichText::new(format!("PID {}{}{}", p.raw.pid, if sub.is_empty() { "" } else { " · " }, sub)).weak());
+            ui.label(
+                RichText::new(format!(
+                    "PID {}{}{}",
+                    p.raw.pid,
+                    if sub.is_empty() { "" } else { " · " },
+                    sub
+                ))
+                .weak(),
+            );
         }
         None => {
             ui.heading("Процесс завершён");
@@ -56,20 +64,22 @@ pub fn show(
         modules(ui, det, loading);
         return;
     }
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match *tab {
-        Tab::General => general(ui, p, det, loading, acts),
-        Tab::Origin => match p {
-            Some(p) => origin(ui, snap, p, acts),
-            None => {
-                ui.label("Процесс уже завершился.");
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| match *tab {
+            Tab::General => general(ui, p, det, loading, acts),
+            Tab::Origin => match p {
+                Some(p) => origin(ui, snap, p, acts),
+                None => {
+                    ui.label("Процесс уже завершился.");
+                }
+            },
+            Tab::Resources => resources(ui, p, det),
+            Tab::Network => {
+                ui.label("Сетевые соединения и трафик процесса появятся на этапе 2.");
             }
-        },
-        Tab::Resources => resources(ui, p, det),
-        Tab::Network => {
-            ui.label("Сетевые соединения и трафик процесса появятся на этапе 2.");
-        }
-        Tab::Modules => {}
-    });
+            Tab::Modules => {}
+        });
 }
 
 fn field(ui: &mut egui::Ui, name: &str, value: impl Into<egui::WidgetText>) {
@@ -84,7 +94,9 @@ fn mono(s: &str) -> RichText {
 
 fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loading: bool, acts: &mut Vec<Act>) {
     let info = p.map(|p| p.info.clone());
-    let path = det.and_then(|d| d.path.clone()).or_else(|| info.as_ref().and_then(|i| i.path.clone()));
+    let path = det
+        .and_then(|d| d.path.clone())
+        .or_else(|| info.as_ref().and_then(|i| i.path.clone()));
 
     match &path {
         Some(path) => {
@@ -102,7 +114,11 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
             });
             ui.add_space(8.0);
         }
-        None => field(ui, "Путь к файлу", RichText::new("Нет доступа — нужны права администратора").weak()),
+        None => field(
+            ui,
+            "Путь к файлу",
+            RichText::new("Нет доступа — нужны права администратора").weak(),
+        ),
     }
 
     let Some(d) = det else {
@@ -124,7 +140,11 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
             ui.add_space(8.0);
         }
         Ok(_) => field(ui, "Командная строка", RichText::new("пустая").weak()),
-        Err(e) => field(ui, "Командная строка", RichText::new(format!("Нет доступа: {e}")).weak()),
+        Err(e) => field(
+            ui,
+            "Командная строка",
+            RichText::new(format!("Нет доступа: {e}")).weak(),
+        ),
     }
     match &d.cwd {
         Ok(c) if !c.is_empty() => field(ui, "Рабочая папка", mono(c)),
@@ -148,7 +168,11 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
     }
 
     if let Some(sig) = &d.signature {
-        let kind = if sig.catalog { " (через каталог Windows)" } else { "" };
+        let kind = if sig.catalog {
+            " (через каталог Windows)"
+        } else {
+            ""
+        };
         let text = match &sig.status {
             SigStatus::Valid => RichText::new(format!(
                 "✔ Подписан: {}{kind}",
@@ -163,7 +187,11 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
     }
 
     if let Some(i) = &info {
-        field(ui, "Пользователь", i.user_full.as_deref().or(i.user.as_deref()).unwrap_or("—"));
+        field(
+            ui,
+            "Пользователь",
+            i.user_full.as_deref().or(i.user.as_deref()).unwrap_or("—"),
+        );
         let elev = match i.elevated {
             Some(true) => "да",
             Some(false) => "нет",
@@ -187,7 +215,11 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
         field(
             ui,
             "Запущен",
-            format!("{} (работает {})", radon_core::util::format_local_time(p.raw.create_time), fmt::duration(ago)),
+            format!(
+                "{} (работает {})",
+                radon_core::util::format_local_time(p.raw.create_time),
+                fmt::duration(ago)
+            ),
         );
         field(ui, "Сеанс", p.raw.session.to_string());
     }
@@ -202,7 +234,11 @@ fn origin(ui: &mut egui::Ui, snap: &Snapshot, p: &Proc, acts: &mut Vec<Act>) {
     ui.add_space(10.0);
 
     if let Some(svcs) = snap.services.get(&p.raw.pid) {
-        ui.label(RichText::new(format!("Службы в этом процессе ({})", svcs.len())).small().weak());
+        ui.label(
+            RichText::new(format!("Службы в этом процессе ({})", svcs.len()))
+                .small()
+                .weak(),
+        );
         for s in svcs {
             ui.horizontal_wrapped(|ui| {
                 ui.label(&s.display);
@@ -284,7 +320,11 @@ pub fn origin_summary(snap: &Snapshot, p: &Proc) -> String {
         }
         Some(_) => {
             let par = parent.unwrap();
-            let who = par.info.description().map(|d| format!("{d} ({})", par.raw.name)).unwrap_or(par.raw.name.clone());
+            let who = par
+                .info
+                .description()
+                .map(|d| format!("{d} ({})", par.raw.name))
+                .unwrap_or(par.raw.name.clone());
             format!("Запущен программой «{who}».")
         }
         None => match snap.exited_parent_of(&p.raw) {
@@ -301,42 +341,57 @@ fn resources(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>) {
     };
     let r = &p.raw;
     ui.label(RichText::new("Процессор и память").strong());
-    egui::Grid::new("res_mem").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-        let mut row = |k: &str, v: String| {
-            ui.label(RichText::new(k).weak());
-            ui.label(v);
-            ui.end_row();
-        };
-        row("ЦП", fmt::pct(p.cpu));
-        row("Память (частный рабочий набор)", fmt::bytes(r.private_ws));
-        row("Рабочий набор", fmt::bytes(r.ws));
-        row("Пиковый рабочий набор", fmt::bytes(r.peak_ws));
-        row("Выделено (commit)", fmt::bytes(r.private_bytes));
-        row("Ошибки страниц", fmt::num(r.page_faults as u64));
-        row("Потоки", r.threads.to_string());
-        row("Дескрипторы", fmt::num(r.handles as u64));
-        if let Some(d) = det {
-            if let Some(g) = d.gdi_objects {
-                row("Объекты GDI", g.to_string());
+    egui::Grid::new("res_mem")
+        .num_columns(2)
+        .spacing([16.0, 4.0])
+        .show(ui, |ui| {
+            let mut row = |k: &str, v: String| {
+                ui.label(RichText::new(k).weak());
+                ui.label(v);
+                ui.end_row();
+            };
+            row("ЦП", fmt::pct(p.cpu));
+            row("Память (частный рабочий набор)", fmt::bytes(r.private_ws));
+            row("Рабочий набор", fmt::bytes(r.ws));
+            row("Пиковый рабочий набор", fmt::bytes(r.peak_ws));
+            row("Выделено (commit)", fmt::bytes(r.private_bytes));
+            row("Ошибки страниц", fmt::num(r.page_faults as u64));
+            row("Потоки", r.threads.to_string());
+            row("Дескрипторы", fmt::num(r.handles as u64));
+            if let Some(d) = det {
+                if let Some(g) = d.gdi_objects {
+                    row("Объекты GDI", g.to_string());
+                }
+                if let Some(u) = d.user_objects {
+                    row("Объекты USER", u.to_string());
+                }
             }
-            if let Some(u) = d.user_objects {
-                row("Объекты USER", u.to_string());
-            }
-        }
-    });
+        });
     ui.add_space(10.0);
     ui.label(RichText::new("Ввод-вывод (с момента запуска)").strong());
-    egui::Grid::new("res_io").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-        let mut row = |k: &str, v: String| {
-            ui.label(RichText::new(k).weak());
-            ui.label(v);
-            ui.end_row();
-        };
-        row("Сейчас (чтение + запись)", fmt::rate(p.io_rate));
-        row("Прочитано", format!("{} · {} операций", fmt::bytes(r.read_bytes), fmt::num(r.read_ops)));
-        row("Записано", format!("{} · {} операций", fmt::bytes(r.write_bytes), fmt::num(r.write_ops)));
-        row("Прочее (сеть, устройства)", format!("{} · {} операций", fmt::bytes(r.other_bytes), fmt::num(r.other_ops)));
-    });
+    egui::Grid::new("res_io")
+        .num_columns(2)
+        .spacing([16.0, 4.0])
+        .show(ui, |ui| {
+            let mut row = |k: &str, v: String| {
+                ui.label(RichText::new(k).weak());
+                ui.label(v);
+                ui.end_row();
+            };
+            row("Сейчас (чтение + запись)", fmt::rate(p.io_rate));
+            row(
+                "Прочитано",
+                format!("{} · {} операций", fmt::bytes(r.read_bytes), fmt::num(r.read_ops)),
+            );
+            row(
+                "Записано",
+                format!("{} · {} операций", fmt::bytes(r.write_bytes), fmt::num(r.write_ops)),
+            );
+            row(
+                "Прочее (сеть, устройства)",
+                format!("{} · {} операций", fmt::bytes(r.other_bytes), fmt::num(r.other_ops)),
+            );
+        });
 }
 
 fn modules(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
@@ -384,7 +439,8 @@ fn modules(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
                     ui.add(egui::Label::new(m.company.as_deref().unwrap_or("—")).truncate());
                 });
                 row.col(|ui| {
-                    ui.add(egui::Label::new(mono(&m.path)).truncate()).on_hover_text(&m.path);
+                    ui.add(egui::Label::new(mono(&m.path)).truncate())
+                        .on_hover_text(&m.path);
                 });
             });
         });

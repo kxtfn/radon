@@ -8,9 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, LookupAccountSidW, PSID,
-    SID_NAME_USE, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation,
-    TokenIntegrityLevel, TokenUser,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, LookupAccountSidW, PSID, SID_NAME_USE,
+    TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenIntegrityLevel, TokenUser,
 };
 use windows::Win32::System::SystemInformation::IMAGE_FILE_MACHINE;
 use windows::Win32::System::Threading::{
@@ -195,9 +194,10 @@ pub fn system_account_name() -> String {
         let mut size = buf.len() as u32;
         unsafe {
             if CreateWellKnownSid(WinLocalSystemSid, None, Some(PSID(buf.as_mut_ptr().cast())), &mut size).is_ok()
-                && let Some((n, _)) = sid_name(PSID(buf.as_mut_ptr().cast())) {
-                    return n;
-                }
+                && let Some((n, _)) = sid_name(PSID(buf.as_mut_ptr().cast()))
+            {
+                return n;
+            }
         }
         "SYSTEM".into()
     })

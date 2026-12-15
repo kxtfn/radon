@@ -6,6 +6,8 @@ pub mod actions;
 pub mod collector;
 pub mod details;
 pub mod fileinfo;
+pub mod gpu;
+pub mod icons;
 pub mod ntproc;
 pub mod procinfo;
 pub mod services;

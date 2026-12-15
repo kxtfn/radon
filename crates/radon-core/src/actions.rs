@@ -24,8 +24,16 @@ unsafe extern "system" {
 }
 
 /// Процессы, завершение которых роняет Windows в синий экран.
-pub const CRITICAL_PROCESSES: &[&str] =
-    &["csrss.exe", "wininit.exe", "smss.exe", "lsass.exe", "services.exe", "winlogon.exe", "system", "registry"];
+pub const CRITICAL_PROCESSES: &[&str] = &[
+    "csrss.exe",
+    "wininit.exe",
+    "smss.exe",
+    "lsass.exe",
+    "services.exe",
+    "winlogon.exe",
+    "system",
+    "registry",
+];
 
 pub fn is_critical(name: &str) -> bool {
     CRITICAL_PROCESSES.iter().any(|c| c.eq_ignore_ascii_case(name))
@@ -38,7 +46,13 @@ pub fn kill(pid: u32) -> ActionResult {
 
 pub fn suspend(pid: u32, resume: bool) -> ActionResult {
     let h = open_process(pid, PROCESS_SUSPEND_RESUME).map_err(|e| err_text(&e))?;
-    let st = unsafe { if resume { NtResumeProcess(h.0) } else { NtSuspendProcess(h.0) } };
+    let st = unsafe {
+        if resume {
+            NtResumeProcess(h.0)
+        } else {
+            NtSuspendProcess(h.0)
+        }
+    };
     st.ok().map_err(|e| err_text(&e))
 }
 
@@ -103,7 +117,11 @@ fn shell_open(file: &str, args: Option<&str>, verb: &str) -> ActionResult {
             SW_SHOWNORMAL,
         )
     };
-    if r.0 as isize > 32 { Ok(()) } else { Err(format!("ShellExecute: код {}", r.0 as isize)) }
+    if r.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecute: код {}", r.0 as isize))
+    }
 }
 
 /// Поиск по имени файла в интернете (открывается браузер по умолчанию).
@@ -127,7 +145,8 @@ pub fn restart_as_admin() -> ActionResult {
 
 // ───────────────────── Замена стандартного диспетчера ─────────────────────
 
-const IFEO_KEY: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe");
+const IFEO_KEY: PCWSTR =
+    w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe");
 
 /// Текущее значение Debugger у taskmgr.exe (если замена включена — путь к заменителю).
 pub fn taskmgr_replacement() -> Option<String> {
@@ -189,17 +208,33 @@ pub fn open_real_taskmgr(elevated: bool) -> ActionResult {
         return shell_open("taskmgr.exe", None, "open");
     }
     if !elevated {
-        return Err("Замена включена: чтобы открыть стандартный диспетчер, перезапустите Radon от администратора".into());
+        return Err(
+            "Замена включена: чтобы открыть стандартный диспетчер, перезапустите Radon от администратора".into(),
+        );
     }
     unsafe {
         let mut sysdir = [0u16; 260];
         let n = windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut sysdir)) as usize;
         let path = format!("{}\\Taskmgr.exe", String::from_utf16_lossy(&sysdir[..n]));
         let mut cmd = wide(&format!("\"{path}\""));
-        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
         let mut pi = PROCESS_INFORMATION::default();
-        CreateProcessW(None, Some(PWSTR(cmd.as_mut_ptr())), None, None, false, DEBUG_ONLY_THIS_PROCESS, None, None, &si, &mut pi)
-            .map_err(|e| err_text(&e))?;
+        CreateProcessW(
+            None,
+            Some(PWSTR(cmd.as_mut_ptr())),
+            None,
+            None,
+            false,
+            DEBUG_ONLY_THIS_PROCESS,
+            None,
+            None,
+            &si,
+            &mut pi,
+        )
+        .map_err(|e| err_text(&e))?;
         let _ = windows::Win32::System::Diagnostics::Debug::DebugSetProcessKillOnExit(false);
         let r = windows::Win32::System::Diagnostics::Debug::DebugActiveProcessStop(pi.dwProcessId);
         drop(Handle(pi.hThread));
@@ -208,15 +243,60 @@ pub fn open_real_taskmgr(elevated: bool) -> ActionResult {
     }
 }
 
-/// Найти окно по заголовку и вывести его на передний план (для «одной копии»).
+/// Найти окно другой копии Radon и вывести его на передний план (для «одной копии»).
+/// Ищем окно с точным заголовком `title`, которое принадлежит процессу с тем же exe-именем,
+/// что и у нас: папка Проводника «radon» тоже называется так, но это не наше окно.
 pub fn focus_window(title: &str) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
-    let t = wide(title);
-    unsafe {
-        let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(t.as_ptr())) else { return false };
-        if hwnd == HWND::default() {
-            return false;
+    use windows::Win32::Foundation::{LPARAM, TRUE};
+    use windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+    use windows::core::BOOL;
+
+    struct Search {
+        title: String,
+        exe: String,
+        me: u32,
+        found: Option<HWND>,
+    }
+
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let s = unsafe { &mut *(lp.0 as *mut Search) };
+        let mut buf = [0u16; 64];
+        let n = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
+        if String::from_utf16_lossy(&buf[..n]) != s.title {
+            return TRUE;
         }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == s.me {
+            return TRUE;
+        }
+        let exe = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+            .ok()
+            .and_then(|h| crate::procinfo::image_path(h.0))
+            .map(|p| file_name_lower(&p));
+        // Нет доступа к процессу (копия от администратора) — доверяем заголовку.
+        if exe.is_none() || exe.as_deref() == Some(s.exe.as_str()) {
+            s.found = Some(hwnd);
+            return BOOL(0);
+        }
+        TRUE
+    }
+
+    let exe = std::env::current_exe()
+        .map(|p| file_name_lower(&p.to_string_lossy()))
+        .unwrap_or_default();
+    let mut s = Search {
+        title: title.to_string(),
+        exe,
+        me: std::process::id(),
+        found: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut s as *mut Search as isize));
+        let Some(hwnd) = s.found else { return false };
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         } else {
@@ -224,4 +304,8 @@ pub fn focus_window(title: &str) -> bool {
         }
         SetForegroundWindow(hwnd).as_bool()
     }
+}
+
+fn file_name_lower(path: &str) -> String {
+    path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase()
 }

@@ -153,9 +153,7 @@ unsafe fn parse(base: *const u8, len: usize) -> Vec<RawProc> {
                 _ => "System".to_string(),
             }
         } else {
-            let s = unsafe {
-                std::slice::from_raw_parts(p.image_name.buffer, (p.image_name.length / 2) as usize)
-            };
+            let s = unsafe { std::slice::from_raw_parts(p.image_name.buffer, (p.image_name.length / 2) as usize) };
             String::from_utf16_lossy(s)
         };
 

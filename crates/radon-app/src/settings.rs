@@ -1,5 +1,6 @@
 //! Настройки в %APPDATA%\Radon\settings.json.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -17,23 +18,33 @@ pub enum Theme {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
+    /// Версия формата: при смене набора столбцов по умолчанию старые настройки обновляются.
+    /// В старых файлах поля нет — читается как 0.
+    #[serde(default)]
+    pub version: u32,
     pub interval_ms: u64,
     pub tree: bool,
     pub columns: Vec<Col>,
     pub sort: Col,
     pub sort_desc: bool,
     pub theme: Theme,
+    /// Ширины столбцов, заданные пользователем
+    pub widths: HashMap<Col, f32>,
 }
+
+const VERSION: u32 = 2;
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            version: VERSION,
             interval_ms: 1000,
             tree: false,
             columns: Col::DEFAULT.to_vec(),
             sort: Col::Memory,
             sort_desc: true,
             theme: Theme::System,
+            widths: HashMap::new(),
         }
     }
 }
@@ -43,10 +54,33 @@ fn path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Settings {
-    path()
+    let mut s: Settings = path()
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let migrate = s.version < VERSION;
+    if s.version < 2 {
+        // v2: новые столбцы по умолчанию (без PID и издателя, с ГП).
+        s.columns = Col::DEFAULT.to_vec();
+        s.widths.clear();
+    }
+    s.version = VERSION;
+    if migrate {
+        save(&s);
+    }
+    if !s.columns.contains(&Col::Name) {
+        s.columns.insert(0, Col::Name);
+    }
+    // Сортировка по скрытому столбцу выглядит как «без сортировки» — возвращаем память.
+    if !s.columns.contains(&s.sort) {
+        s.sort = if s.columns.contains(&Col::Memory) {
+            Col::Memory
+        } else {
+            Col::Name
+        };
+        s.sort_desc = s.sort.default_desc();
+    }
+    s
 }
 
 pub fn save(s: &Settings) {

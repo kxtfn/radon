@@ -2,9 +2,9 @@
 //! Интерфейс никогда не ждёт данных: он рисует последний полученный снимок.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::FILETIME;
@@ -24,6 +24,8 @@ pub struct Proc {
     pub cpu: f32,
     /// Чтение + запись, байт/с
     pub io_rate: u64,
+    /// Загрузка видеокарты, % (максимум по движкам)
+    pub gpu: f32,
     pub info: Arc<StaticInfo>,
 }
 
@@ -54,6 +56,8 @@ pub struct Snapshot {
     pub mem_total: u64,
     pub mem_used: u64,
     pub ncpu: u32,
+    /// Общая загрузка видеокарты; None — счётчики недоступны
+    pub gpu_total: Option<f32>,
     pub threads_total: u64,
     pub handles_total: u64,
     pub services: Arc<HashMap<u32, Vec<SvcRef>>>,
@@ -149,6 +153,7 @@ struct State {
     services: Arc<HashMap<u32, Vec<SvcRef>>>,
     services_at: Option<Instant>,
     ncpu: u32,
+    gpu: Option<crate::gpu::GpuCounters>,
 }
 
 impl State {
@@ -166,7 +171,10 @@ impl State {
             sys_prev: None,
             services: Arc::new(HashMap::new()),
             services_at: None,
-            ncpu: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1),
+            gpu: crate::gpu::GpuCounters::open(),
+            ncpu: std::thread::available_parallelism()
+                .map(|n| n.get() as u32)
+                .unwrap_or(1),
         }
     }
 
@@ -190,15 +198,20 @@ impl State {
             }
             let is_min = minimized.load(Ordering::Relaxed);
             if !self.paused
-                && let Some(snap) = self.tick() {
-                    if tx.send(Arc::new(snap)).is_err() {
-                        return;
-                    }
-                    if !is_min {
-                        notify();
-                    }
+                && let Some(snap) = self.tick()
+            {
+                if tx.send(Arc::new(snap)).is_err() {
+                    return;
                 }
-            let iv = if is_min { self.interval.max(Duration::from_secs(5)) } else { self.interval };
+                if !is_min {
+                    notify();
+                }
+            }
+            let iv = if is_min {
+                self.interval.max(Duration::from_secs(5))
+            } else {
+                self.interval
+            };
             next = Instant::now() + iv;
         }
     }
@@ -213,11 +226,15 @@ impl State {
         let secs = elapsed.as_secs_f64();
 
         // Службы меняются редко: обновляем раз в 5 с.
-        if self.services_at.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(5)) {
+        if self
+            .services_at
+            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(5))
+        {
             self.services = Arc::new(services::running_by_pid());
             self.services_at = Some(now);
         }
 
+        let gpu_sample = self.gpu.as_mut().and_then(|g| g.sample());
         let mut procs = Vec::with_capacity(raws.len());
         let mut next_prev = HashMap::with_capacity(raws.len());
         let mut threads_total = 0u64;
@@ -228,20 +245,43 @@ impl State {
             let (cpu, io_rate) = match self.prev.get(&raw.pid) {
                 Some(p) if p.create_time == raw.create_time && budget > 0.0 => (
                     ((raw.cpu_time.saturating_sub(p.cpu_time)) as f64 / budget * 100.0).clamp(0.0, 100.0) as f32,
-                    if secs > 0.0 { (io.saturating_sub(p.io) as f64 / secs) as u64 } else { 0 },
+                    if secs > 0.0 {
+                        (io.saturating_sub(p.io) as f64 / secs) as u64
+                    } else {
+                        0
+                    },
                 ),
                 _ => (0.0, 0),
             };
-            next_prev.insert(raw.pid, Prev { create_time: raw.create_time, cpu_time: raw.cpu_time, io });
+            next_prev.insert(
+                raw.pid,
+                Prev {
+                    create_time: raw.create_time,
+                    cpu_time: raw.cpu_time,
+                    io,
+                },
+            );
             let info = self
                 .infos
                 .entry(key)
                 .or_insert_with(|| Arc::new(procinfo::resolve(raw.pid)))
                 .clone();
-            self.names.entry(key).or_insert_with(|| (raw.ppid, Arc::from(raw.name.as_str())));
+            self.names
+                .entry(key)
+                .or_insert_with(|| (raw.ppid, Arc::from(raw.name.as_str())));
             threads_total += raw.threads as u64;
             handles_total += raw.handles as u64;
-            procs.push(Proc { raw, cpu, io_rate, info });
+            let gpu = gpu_sample
+                .as_ref()
+                .and_then(|g| g.by_pid.get(&raw.pid).copied())
+                .unwrap_or(0.0);
+            procs.push(Proc {
+                raw,
+                cpu,
+                io_rate,
+                gpu,
+                info,
+            });
         }
         self.prev = next_prev;
 
@@ -253,7 +293,12 @@ impl State {
             for k in dead {
                 self.infos.remove(&k);
                 if let Some((ppid, name)) = self.names.remove(&k) {
-                    ex.push(Exited { pid: k.0, ppid, create_time: k.1, name });
+                    ex.push(Exited {
+                        pid: k.0,
+                        ppid,
+                        create_time: k.1,
+                        name,
+                    });
                 }
             }
             if ex.len() > 2000 {
@@ -274,6 +319,7 @@ impl State {
             mem_total,
             mem_used,
             ncpu: self.ncpu,
+            gpu_total: gpu_sample.map(|g| g.total),
             threads_total,
             handles_total,
             services: self.services.clone(),
@@ -291,7 +337,11 @@ impl State {
             Some((i0, k0, u0)) => {
                 let total = (cur.1 - k0) + (cur.2 - u0); // kernel включает idle
                 let idle = cur.0 - i0;
-                if total == 0 { 0.0 } else { (100.0 * (1.0 - idle as f64 / total as f64)).clamp(0.0, 100.0) as f32 }
+                if total == 0 {
+                    0.0
+                } else {
+                    (100.0 * (1.0 - idle as f64 / total as f64)).clamp(0.0, 100.0) as f32
+                }
             }
             None => 0.0,
         };
@@ -301,7 +351,10 @@ impl State {
 }
 
 fn memory() -> (u64, u64) {
-    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    let mut m = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
     if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() {
         (m.ullTotalPhys, m.ullTotalPhys - m.ullAvailPhys)
     } else {

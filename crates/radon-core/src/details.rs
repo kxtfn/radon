@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation};
+use windows::Wdk::System::Threading::{
+    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
+};
 use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32,
@@ -186,8 +188,14 @@ fn current_dir(h: &Handle) -> Result<String, String> {
             return Ok(String::new());
         }
         let mut s = vec![0u16; us.length as usize / 2];
-        ReadProcessMemory(h.0, us.buffer as *const _, s.as_mut_ptr().cast(), us.length as usize, None)
-            .map_err(|e| err_text(&e))?;
+        ReadProcessMemory(
+            h.0,
+            us.buffer as *const _,
+            s.as_mut_ptr().cast(),
+            us.length as usize,
+            None,
+        )
+        .map_err(|e| err_text(&e))?;
         Ok(String::from_utf16_lossy(&s))
     }
 }
@@ -195,8 +203,14 @@ fn current_dir(h: &Handle) -> Result<String, String> {
 unsafe fn read<T>(h: &Handle, addr: usize) -> Result<T, String> {
     let mut v = std::mem::MaybeUninit::<T>::uninit();
     unsafe {
-        ReadProcessMemory(h.0, addr as *const _, v.as_mut_ptr().cast(), std::mem::size_of::<T>(), None)
-            .map_err(|e| err_text(&e))?;
+        ReadProcessMemory(
+            h.0,
+            addr as *const _,
+            v.as_mut_ptr().cast(),
+            std::mem::size_of::<T>(),
+            None,
+        )
+        .map_err(|e| err_text(&e))?;
         Ok(v.assume_init())
     }
 }
@@ -208,7 +222,10 @@ fn modules(pid: u32) -> Result<Vec<Module>, String> {
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid).map_err(|e| err_text(&e))?;
         let snap = Handle(snap);
-        let mut me = MODULEENTRY32W { dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32, ..Default::default() };
+        let mut me = MODULEENTRY32W {
+            dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
+            ..Default::default()
+        };
         let mut out = Vec::new();
         if Module32FirstW(snap.0, &mut me).is_ok() {
             loop {
