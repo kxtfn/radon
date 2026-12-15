@@ -42,7 +42,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(app::TITLE)
             .with_icon(Arc::new(egui::IconData {
-                rgba: logo::rasterize(64, logo::APP_ICON),
+                rgba: logo::rasterize(64),
                 width: 64,
                 height: 64,
             }))
@@ -50,6 +50,12 @@ fn main() -> eframe::Result {
             .with_min_inner_size([760.0, 420.0])
             // Снимок для проверки дизайна рисуется за пределами экрана, чтобы не мешать.
             .with_position(if shot_mode { [-4000.0, -4000.0] } else { [80.0, 60.0] }),
+        // Без vsync: драйвер Intel OpenGL ждёт обновления экрана в активном цикле и тратит
+        // ~40 мс процессора на кадр. Частоту кадров ограничиваем сами (см. RadonApp::logic).
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: false,
+            ..Default::default()
+        },
         ..Default::default()
     };
     eframe::run_native(

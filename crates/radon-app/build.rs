@@ -1,4 +1,4 @@
-//! Встраивает иконку приложения (логотип «Распад») в radon.exe.
+//! Встраивает иконку приложения (логотип «Ячейка») в radon.exe.
 //! Иконка рисуется тем же кодом, что и в окне (src/logo.rs), и собирается в .ico.
 //! Для GNU-toolchain нужен windres (есть в MSYS2/MinGW); если его нет — exe соберётся без иконки.
 
@@ -60,10 +60,7 @@ fn main() {
 
 /// .ico с изображениями в формате BMP (32 бита, с альфой) — без сжатия, но и без зависимостей.
 fn build_ico() -> Vec<u8> {
-    let images: Vec<(u32, Vec<u8>)> = SIZES
-        .iter()
-        .map(|&s| (s, dib(s, &logo::rasterize(s, logo::APP_ICON))))
-        .collect();
+    let images: Vec<(u32, Vec<u8>)> = SIZES.iter().map(|&s| (s, dib(s, &logo::rasterize(s)))).collect();
     let mut f = Vec::new();
     f.extend_from_slice(&[0, 0, 1, 0]);
     f.extend_from_slice(&(images.len() as u16).to_le_bytes());

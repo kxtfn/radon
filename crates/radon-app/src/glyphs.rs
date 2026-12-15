@@ -156,21 +156,44 @@ pub fn show(ui: &mut egui::Ui, g: Glyph, size: f32, color: Color32) -> egui::Res
     resp
 }
 
-/// Логотип «Распад» в квадрате `rect`: кольцо и ядро цветом `fg`, частица — `accent`.
+/// Логотип «Ячейка» в квадрате `rect`: рамка и «Rn» цветом `fg`, номер 86 — `accent`.
 pub fn logo(p: &Painter, rect: Rect, fg: Color32, accent: Color32) {
+    use crate::logo::{Only, Prim, Role};
     let px = rect.width() * p.ctx().pixels_per_point();
-    let g = crate::logo::shape_for(px.round() as u32);
-    let s = rect.width() / g.grid;
+    let (items, grid) = crate::logo::grid_for(px.round() as u32);
+    let s = rect.width() / grid;
     let at = |x: f32, y: f32| pos2(rect.min.x + x * s, rect.min.y + y * s);
-    let (a0, a1) = (crate::logo::GAP.1, crate::logo::GAP.0 + 360.0);
-    let n = 48;
-    let pts: Vec<Pos2> = (0..=n)
-        .map(|i| {
-            let a = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
-            at(g.cx + g.r * a.cos(), g.cy + g.r * a.sin())
-        })
-        .collect();
-    p.add(Shape::line(pts, Stroke::new(g.width * s, fg)));
-    p.circle_filled(at(g.cx, g.cy), g.nucleus * s, fg);
-    p.circle_filled(at(g.px, g.py), g.pr * s, accent);
+    for it in items.iter().filter(|i| i.only != Only::Icon) {
+        let c = if it.role == Role::Accent { accent } else { fg };
+        match it.prim {
+            Prim::Rect { x, y, w, h, r } => {
+                p.rect_filled(Rect::from_min_max(at(x, y), at(x + w, y + h)), r * s, c);
+            }
+            Prim::Frame { x, y, w, h, r, sw } => {
+                p.rect_stroke(
+                    Rect::from_min_max(at(x, y), at(x + w, y + h)),
+                    r * s,
+                    Stroke::new(sw * s, c),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            Prim::Ring { cx, cy, r, sw, a0, a1 } => {
+                let n = 16;
+                let pts: Vec<Pos2> = (0..=n)
+                    .map(|i| {
+                        let a = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
+                        at(cx + r * a.cos(), cy + r * a.sin())
+                    })
+                    .collect();
+                p.add(Shape::line(pts, Stroke::new(sw * s, c)));
+            }
+            Prim::Quad(q) => {
+                p.add(Shape::convex_polygon(
+                    q.iter().map(|&(x, y)| at(x, y)).collect(),
+                    c,
+                    Stroke::NONE,
+                ));
+            }
+        }
+    }
 }

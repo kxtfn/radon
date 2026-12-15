@@ -28,6 +28,12 @@ pub struct Shot {
     /// Сколько секунд работать до снимка (для поиска утечек), по умолчанию 4,5
     hold: f32,
     start: Instant,
+    /// Сколько кадров нарисовано (для замера стоимости кадра)
+    pub frames: u64,
+    /// Суммарное время построения кадров (ui), мкс
+    pub ui_us: u64,
+    /// Время кадра по eframe (без ожидания vsync), мкс
+    pub frame_us: u64,
     stage: u8,
     done: Arc<AtomicBool>,
 }
@@ -51,6 +57,9 @@ impl Shot {
             drag_started: false,
             hold: var("RADON_SHOT_HOLD").and_then(|v| v.parse().ok()).unwrap_or(4.5),
             start: Instant::now(),
+            frames: 0,
+            ui_us: 0,
+            frame_us: 0,
             stage: 0,
             done: Arc::new(AtomicBool::new(false)),
         })
@@ -62,6 +71,7 @@ impl Shot {
 
     /// Возвращает true, когда пора выбрать процесс и вкладку (один раз).
     pub fn step(&mut self, ctx: &egui::Context) -> bool {
+        self.frames += 1;
         if self.stage < 2 && self.hold <= 5.0 {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else if std::env::var_os("RADON_SHOT_SPIN").is_some() {
@@ -87,6 +97,16 @@ impl Shot {
                 });
             }
             2 if self.done.load(Ordering::SeqCst) => {
+                let secs = self.start.elapsed().as_secs_f64();
+                let _ = std::fs::write(
+                    self.path.with_extension("txt"),
+                    format!(
+                        "frames {} in {secs:.1} s, ui {:.2} ms/frame, eframe {:.2} ms/frame\n",
+                        self.frames,
+                        self.ui_us as f64 / 1000.0 / self.frames.max(1) as f64,
+                        self.frame_us as f64 / 1000.0 / self.frames.max(1) as f64
+                    ),
+                );
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             _ => {}

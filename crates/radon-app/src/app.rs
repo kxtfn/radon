@@ -114,6 +114,8 @@ pub struct RadonApp {
     scroll_to: Option<usize>,
     icons: Icons,
     last_save: Instant,
+    /// Начало прошлого кадра — для ограничения частоты кадров без vsync
+    last_frame: Instant,
     /// Обратный DNS создаётся при первом открытии вкладки «Сеть»
     dns: Option<radon_core::net::Resolver>,
     net_hist: crate::net_ui::History,
@@ -150,6 +152,7 @@ impl RadonApp {
             scroll_to: None,
             icons: Icons::new(&cc.egui_ctx),
             last_save: Instant::now(),
+            last_frame: Instant::now(),
             dns: None,
             net_hist: Default::default(),
             shot: crate::shot::Shot::from_env(),
@@ -967,6 +970,17 @@ fn interval_name(ms: u64) -> String {
 }
 
 impl eframe::App for RadonApp {
+    /// Не больше 60 кадров в секунду: vsync выключен, поэтому при движении мыши кадры шли бы
+    /// без ограничения. Сон потока процессор не тратит.
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        const FRAME: Duration = Duration::from_micros(16_667);
+        let since = self.last_frame.elapsed();
+        if since < FRAME {
+            std::thread::sleep(FRAME - since);
+        }
+        self.last_frame = Instant::now();
+    }
+
     /// Отладочный режим: подставляет движения мыши (перетаскивание границы столбца).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         let Some(sh) = &mut self.shot else { return };
@@ -981,7 +995,8 @@ impl eframe::App for RadonApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let frame_start = Instant::now();
         let ctx = ui.ctx().clone();
         self.drain();
         self.icons.poll(&ctx);
@@ -1128,6 +1143,8 @@ impl eframe::App for RadonApp {
         }
 
         if let Some(mut sh) = self.shot.take() {
+            sh.ui_us += frame_start.elapsed().as_micros() as u64;
+            sh.frame_us += (frame.info().cpu_usage.unwrap_or(0.0) * 1e6) as u64;
             if sh.step(&ctx) {
                 self.shot_setup(&ctx, &sh);
             }
