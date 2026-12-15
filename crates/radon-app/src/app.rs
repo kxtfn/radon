@@ -473,24 +473,28 @@ impl RadonApp {
     }
 
     fn nav(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
         for sec in Section::ALL {
             self.nav_item(ui, sec);
         }
-        // «Настройки» прижаты к низу бокового меню.
+        // «Настройки» прижаты к низу колонки разделов, над ними — линия.
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.add_space(8.0);
             self.nav_item(ui, Section::Settings);
+            let t = theme::t(ui);
+            let r = ui.max_rect();
+            ui.painter()
+                .hline(r.x_range(), ui.cursor().bottom() + 0.5, egui::Stroke::new(1.0, t.line));
         });
     }
 
+    /// Пункт колонки разделов 84×56: значок 20 px над подписью 11 px.
     fn nav_item(&mut self, ui: &mut egui::Ui, sec: Section) {
         let t = theme::t(ui);
         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::NAV_ITEM), egui::Sense::click());
         let selected = self.section == sec;
         let p = ui.painter();
         if selected {
-            p.rect_filled(rect, 0.0, t.sel);
+            p.rect_filled(rect, 0.0, t.bg);
             p.rect_filled(
                 egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())),
                 0.0,
@@ -499,14 +503,15 @@ impl RadonApp {
         } else if r.hovered() {
             p.rect_filled(rect, 0.0, t.hover);
         }
-        let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(22.0, 0.0), egui::vec2(16.0, 16.0));
-        glyphs::paint(p, icon, sec.icon(), if selected { t.accent } else { t.weak });
+        let color = if selected { t.text } else { t.weak };
+        let icon = egui::Rect::from_center_size(rect.center() - egui::vec2(0.0, 8.0), egui::vec2(20.0, 20.0));
+        glyphs::paint(p, icon, sec.icon(), color);
         p.text(
-            rect.left_center() + egui::vec2(40.0, 0.0),
-            egui::Align2::LEFT_CENTER,
+            rect.center() + egui::vec2(0.0, 13.0),
+            egui::Align2::CENTER_CENTER,
             sec.title(),
-            egui::FontId::proportional(13.0),
-            t.text,
+            egui::FontId::proportional(11.0),
+            color,
         );
         if r.clicked() {
             self.section = sec;
@@ -516,9 +521,9 @@ impl RadonApp {
     /// Ячейка строки состояния: отступы 12 px и линия справа.
     fn status_item(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         let t = theme::t(ui);
-        ui.add_space(12.0);
+        ui.add_space(10.0);
         add(ui);
-        ui.add_space(12.0);
+        ui.add_space(10.0);
         let x = ui.cursor().left() - ui.spacing().item_spacing.x / 2.0 + 3.0;
         let r = ui.max_rect();
         ui.painter().vline(x, r.y_range(), egui::Stroke::new(1.0, t.line));
@@ -527,20 +532,20 @@ impl RadonApp {
     fn status(&mut self, ui: &mut egui::Ui) {
         let s = self.snap.clone();
         let t = theme::t(ui);
-        let weak = |text: &str| RichText::new(text).size(12.0).color(t.weak);
-        let val = |text: String| RichText::new(text).size(12.0).color(t.text);
+        let weak = |text: &str| RichText::new(text).size(size::SMALL).color(t.weak);
+        let val = |text: String| RichText::new(text).font(theme::mono(size::MONO)).color(t.text);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             Self::status_item(ui, |ui| {
                 ui.label(weak(l("CPU", "ЦП")));
-                ui.label(val(fmt::pct(s.cpu_total)));
                 widgets::meter(ui, s.cpu_total / 100.0);
+                ui.label(val(fmt::pct(s.cpu_total)));
             });
             if let Some(g) = s.gpu_total {
                 Self::status_item(ui, |ui| {
                     ui.label(weak(l("GPU", "ГП")));
-                    ui.label(val(fmt::pct(g)));
                     widgets::meter(ui, g / 100.0);
+                    ui.label(val(fmt::pct(g)));
                 });
             }
             let frac = if s.mem_total > 0 {
@@ -550,6 +555,7 @@ impl RadonApp {
             };
             Self::status_item(ui, |ui| {
                 ui.label(weak(l("Memory", "Память")));
+                widgets::meter(ui, frac);
                 ui.label(val(lf!(
                     "{} of {} ({:.0}%)",
                     "{} из {} ({:.0} %)",
@@ -557,7 +563,6 @@ impl RadonApp {
                     fmt::bytes(s.mem_total),
                     frac * 100.0
                 )));
-                widgets::meter(ui, frac);
             });
             Self::status_item(ui, |ui| {
                 ui.label(weak(l("Processes:", "Процессов:")));
@@ -588,7 +593,11 @@ impl RadonApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(12.0);
                 if self.elevated {
-                    ui.label(val(l("Administrator", "Администратор").into()));
+                    ui.label(
+                        RichText::new(l("Administrator", "Администратор"))
+                            .size(size::SMALL)
+                            .color(t.text),
+                    );
                     glyphs::show(ui, Glyph::Shield, 14.0, t.weak);
                 } else {
                     let r = ui
@@ -629,12 +638,12 @@ impl RadonApp {
         let focused = ui.ctx().memory(|m| m.has_focus(self.search_id));
         ui.painter().rect(
             rect,
-            3.0,
+            2.0,
             t.field,
             egui::Stroke::new(1.0, if focused { t.accent } else { t.line }),
             egui::StrokeKind::Inside,
         );
-        let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(16.0, 0.0), egui::vec2(16.0, 16.0));
+        let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(14.0, 0.0), egui::vec2(14.0, 14.0));
         glyphs::paint(ui.painter(), icon, Glyph::Search, t.weak);
         let kbd = ui
             .painter()
@@ -649,7 +658,7 @@ impl RadonApp {
             );
         }
         let edit_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + 30.0, rect.top() + 1.0),
+            egui::pos2(rect.left() + 27.0, rect.top() + 1.0),
             egui::pos2(
                 rect.right() - if width >= 220.0 { 12.0 + kbd_w } else { 6.0 },
                 rect.bottom() - 1.0,
@@ -665,7 +674,8 @@ impl RadonApp {
             egui::TextEdit::singleline(&mut self.search)
                 .id(self.search_id)
                 .frame(egui::Frame::NONE)
-                .hint_text(RichText::new(hint).color(t.weak))
+                .hint_text(RichText::new(hint).size(12.0).color(t.faint))
+                .font(egui::FontId::proportional(12.0))
                 .align(egui::Align2::LEFT_CENTER)
                 .margin(egui::Margin::ZERO),
         );
@@ -677,14 +687,15 @@ impl RadonApp {
         ui.painter().rect_filled(bar, 0.0, t.panel);
         ui.painter()
             .hline(bar.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0, t.line));
-        let inner = bar.shrink2(egui::vec2(8.0, 0.0));
+        let inner = bar.shrink2(egui::vec2(6.0, 0.0));
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(inner)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
                 // Правая группа занимает около 270 px, левые кнопки — около 210: поиск сужается по месту.
-                let width = (ui.available_width() - 500.0).clamp(140.0, 264.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let width = (ui.available_width() - 470.0).clamp(140.0, 240.0);
                 self.search_field(ui, width);
                 if widgets::tool_button(
                     ui,
@@ -734,121 +745,193 @@ impl RadonApp {
         );
     }
 
-    /// Страница настроек (пункт «Настройки» внизу бокового меню).
+    /// Строка страницы настроек: название раздела слева (200 px), параметры справа, линия снизу.
+    fn settings_row(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+        let t = theme::t(ui);
+        let left = ui.cursor().left();
+        let top = ui.cursor().top();
+        let full = ui.available_width();
+        let r = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (title_rect, _) = ui.allocate_exact_size(egui::vec2(200.0, 34.0), egui::Sense::hover());
+                ui.painter().text(
+                    title_rect.left_top() + egui::vec2(12.0, 10.0),
+                    egui::Align2::LEFT_TOP,
+                    title,
+                    egui::FontId::proportional(size::TEXT),
+                    t.weak,
+                );
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            left: 12,
+                            right: 12,
+                            top: 0,
+                            bottom: 8,
+                        })
+                        .show(ui, add);
+                });
+            })
+            .response;
+        let bottom = r.rect.bottom();
+        let p = ui.painter();
+        p.vline(left + 200.5, top..=bottom, egui::Stroke::new(1.0, t.sep));
+        p.hline(left..=left + full, bottom + 0.5, egui::Stroke::new(1.0, t.sep));
+    }
+
+    /// Страница настроек (пункт «Настройки» внизу колонки разделов).
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         let t = theme::t(ui);
-        // Шапка 40 px, как у панели инструментов.
+        // Шапка 36 px, как у панели инструментов.
         let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::TOOLBAR), egui::Sense::hover());
         ui.painter().rect_filled(bar, 0.0, t.panel);
         ui.painter()
             .hline(bar.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0, t.line));
         ui.painter().text(
-            bar.left_center() + egui::vec2(16.0, 0.0),
+            bar.left_center() + egui::vec2(12.0, 0.0),
             egui::Align2::LEFT_CENTER,
             l("Settings", "Настройки"),
-            theme::semibold(14.0),
+            theme::semibold(13.5),
             t.text,
         );
+        let hint = |ui: &mut egui::Ui, text: &str| {
+            ui.horizontal(|ui| {
+                ui.add_space(20.0);
+                ui.add(egui::Label::new(RichText::new(text).size(size::SMALL).color(t.weak)).wrap());
+            });
+        };
 
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 24 }).show(ui, |ui| {
-                ui.set_max_width(560.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let section = |ui: &mut egui::Ui, title: &str| {
-                    ui.add_space(14.0);
-                    ui.label(RichText::new(title).font(theme::semibold(13.0)).color(t.text));
-                    ui.add_space(6.0);
-                };
-                let hint = |ui: &mut egui::Ui, text: &str| {
-                    ui.add_space(2.0);
-                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.weak)).wrap());
-                };
+            ui.spacing_mut().item_spacing.y = 0.0;
 
-                section(ui, l("Language", "Язык"));
-                use crate::i18n::Language;
-                for (lang, name) in [(Language::English, "English"), (Language::Russian, "Русский")] {
-                    if widgets::radio(ui, self.settings.language == lang, name).clicked() {
-                        self.settings.language = lang;
-                        crate::i18n::set(lang);
-                    }
-                }
-
-                section(ui, l("Theme", "Тема"));
-                for (th, name) in [
-                    (Theme::System, l("Same as Windows", "Как в Windows")),
-                    (Theme::Light, l("Light", "Светлая")),
-                    (Theme::Dark, l("Dark", "Тёмная")),
-                ] {
-                    if widgets::radio(ui, self.settings.theme == th, name).clicked() {
-                        self.settings.theme = th;
-                        theme::apply(ui.ctx(), th);
-                    }
-                }
-
-                section(ui, l("Windows Task Manager", "Диспетчер задач Windows"));
-                let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-                let ours = self.replaced.as_deref().is_some_and(|v| v.to_lowercase().contains(&exe.to_lowercase()));
-                let r = widgets::check(
-                    ui,
-                    ours,
-                    l("Open Radon instead of Windows Task Manager", "Открывать Radon вместо диспетчера задач Windows"),
-                    self.elevated,
-                );
-                if r.clicked() {
-                    let on = !ours;
-                    match actions::set_taskmgr_replacement(on) {
-                        Ok(()) => {
-                            self.replaced = actions::taskmgr_replacement();
-                            self.toast(if on {
-                                l(
-                                    "Done: Ctrl+Shift+Esc now opens Radon. Don't move radon.exe",
-                                    "Готово: Ctrl+Shift+Esc теперь открывает Radon. Не перемещайте radon.exe",
-                                )
-                            } else {
-                                l("Windows Task Manager restored", "Стандартный диспетчер задач возвращён")
-                            });
+            Self::settings_row(ui, l("Language", "Язык"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 24.0;
+                    use crate::i18n::Language;
+                    for (lang, name) in [(Language::English, "English"), (Language::Russian, "Русский")] {
+                        if widgets::radio(ui, self.settings.language == lang, name).clicked() {
+                            self.settings.language = lang;
+                            crate::i18n::set(lang);
                         }
-                        Err(e) => self.toast(lf!(
-                            "Could not change: {}",
-                            "Не удалось изменить: {}",
-                            crate::i18n::core(&e)
-                        )),
                     }
-                }
-                hint(
-                    ui,
-                    if self.elevated {
+                });
+            });
+
+            Self::settings_row(ui, l("Theme", "Тема"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 24.0;
+                    for (th, name) in [
+                        (Theme::System, l("Same as Windows", "Как в Windows")),
+                        (Theme::Light, l("Light", "Светлая")),
+                        (Theme::Dark, l("Dark", "Тёмная")),
+                    ] {
+                        if widgets::radio(ui, self.settings.theme == th, name).clicked() {
+                            self.settings.theme = th;
+                            theme::apply(ui.ctx(), th);
+                        }
+                    }
+                });
+            });
+
+            Self::settings_row(
+                ui,
+                l("Task Manager replacement", "Замена диспетчера задач"),
+                |ui| {
+                    let exe = std::env::current_exe()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    let ours = self
+                        .replaced
+                        .as_deref()
+                        .is_some_and(|v| v.to_lowercase().contains(&exe.to_lowercase()));
+                    let r = widgets::check(
+                        ui,
+                        ours,
                         l(
-                            "Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu will open Radon.",
-                            "Ctrl+Shift+Esc, Ctrl+Alt+Del и меню панели задач будут открывать Radon.",
-                        )
-                    } else {
-                        l(
-                            "Needs administrator rights: restart Radon as administrator.",
-                            "Нужны права администратора: перезапустите Radon от администратора.",
-                        )
-                    },
-                );
-                if let Some(v) = &self.replaced
-                    && !ours
-                {
+                            "Open Radon instead of Windows Task Manager",
+                            "Открывать Radon вместо диспетчера задач Windows",
+                        ),
+                        self.elevated,
+                    );
+                    if r.clicked() {
+                        let on = !ours;
+                        match actions::set_taskmgr_replacement(on) {
+                            Ok(()) => {
+                                self.replaced = actions::taskmgr_replacement();
+                                self.toast(if on {
+                                    l(
+                                        "Done: Ctrl+Shift+Esc now opens Radon. Don't move radon.exe",
+                                        "Готово: Ctrl+Shift+Esc теперь открывает Radon. Не перемещайте radon.exe",
+                                    )
+                                } else {
+                                    l("Windows Task Manager restored", "Стандартный диспетчер задач возвращён")
+                                });
+                            }
+                            Err(e) => self.toast(lf!(
+                                "Could not change: {}",
+                                "Не удалось изменить: {}",
+                                crate::i18n::core(&e)
+                            )),
+                        }
+                    }
                     hint(
                         ui,
-                        &lf!("Task Manager is currently replaced by: {v}", "Сейчас диспетчер заменён на: {v}"),
+                        if self.elevated {
+                            l(
+                                "Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu will open Radon.",
+                                "Ctrl+Shift+Esc, Ctrl+Alt+Del и меню панели задач будут открывать Radon.",
+                            )
+                        } else {
+                            l(
+                                "Needs administrator rights: restart Radon as administrator.",
+                                "Нужны права администратора: перезапустите Radon от администратора.",
+                            )
+                        },
                     );
-                }
-                ui.add_space(8.0);
-                if widgets::tool_button(ui, None, Some(l("Open Windows Task Manager", "Открыть стандартный диспетчер задач")), false, false)
-                    .clicked()
-                {
-                    let r = actions::open_real_taskmgr(self.elevated);
-                    self.result(l("Could not open", "Не удалось открыть"), r);
-                }
+                    if let Some(v) = &self.replaced
+                        && !ours
+                    {
+                        hint(
+                            ui,
+                            &lf!(
+                                "Task Manager is currently replaced by: {v}",
+                                "Сейчас диспетчер заменён на: {v}"
+                            ),
+                        );
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        if widgets::tool_button(
+                            ui,
+                            None,
+                            Some(l("Open Windows Task Manager", "Открыть стандартный диспетчер задач")),
+                            false,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            let r = actions::open_real_taskmgr(self.elevated);
+                            self.result(l("Could not open", "Не удалось открыть"), r);
+                        }
+                    });
+                },
+            );
 
-                section(ui, l("Network", "Сеть"));
+            Self::settings_row(ui, l("Network", "Сеть"), |ui| {
                 let dns = self.settings.reverse_dns;
-                if widgets::check(ui, dns, l("Resolve host names of connections", "Определять имена узлов в соединениях"), true)
-                    .clicked()
+                if widgets::check(
+                    ui,
+                    dns,
+                    l(
+                        "Resolve host names of connections",
+                        "Определять имена узлов в соединениях",
+                    ),
+                    true,
+                )
+                .clicked()
                 {
                     self.settings.reverse_dns = !dns;
                     if !self.settings.reverse_dns {
@@ -862,9 +945,15 @@ impl RadonApp {
                         "Обратный DNS для адресов на вкладке «Сеть». Это единственный сетевой запрос Radon.",
                     ),
                 );
+            });
 
-                section(ui, l("About", "О программе"));
-                hint(ui, &format!("Radon {}", env!("CARGO_PKG_VERSION")));
+            Self::settings_row(ui, l("About", "О программе"), |ui| {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("Radon {}", env!("CARGO_PKG_VERSION")))
+                        .font(theme::mono(size::MONO))
+                        .color(t.text),
+                );
             });
         });
     }

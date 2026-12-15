@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::glyphs::{self, Glyph};
 use crate::icons_ui::Icons;
+use crate::widgets::Scale;
 use crate::{fmt, theme};
 
 pub type Key = (u32, i64);
@@ -111,13 +112,13 @@ impl Col {
 
     pub fn width(self) -> f32 {
         match self {
-            Col::Name => 240.0,
-            Col::Status => 112.0,
-            Col::Cpu => 60.0,
-            Col::Gpu => 56.0,
-            Col::Memory => 88.0,
-            Col::Disk => 80.0,
-            Col::Net => 96.0,
+            // Ширины без полей ячейки (по 8 px с каждой стороны): в макете 88 / 98 / 98 / 118 / 106 с полями.
+            Col::Name => 200.0,
+            Col::Status => 72.0,
+            Col::Cpu | Col::Gpu => 82.0,
+            Col::Memory => 102.0,
+            Col::Disk => 90.0,
+            Col::Net => 102.0,
             Col::Pid | Col::Ppid | Col::Session | Col::Threads => 70.0,
             Col::Bits => 90.0,
             Col::Handles => 90.0,
@@ -474,17 +475,8 @@ impl ProcView {
                 let key = p.key();
                 let sel = selected == Some(key);
                 row.set_selected(sel);
-                for (i, &c) in cols.iter().enumerate() {
+                for &c in cols.iter() {
                     row.col(|ui| {
-                        if sel && i == 0 {
-                            // Полоса 2 px акцентного цвета у выбранной строки.
-                            let outer = ui.max_rect().expand2(egui::vec2(8.0, 0.0));
-                            let stripe =
-                                egui::Rect::from_min_size(outer.left_top(), egui::vec2(2.0, outer.height() + 1.0));
-                            ui.painter()
-                                .with_clip_rect(ui.clip_rect().expand2(egui::vec2(8.0, 1.0)))
-                                .rect_filled(stripe, 0.0, theme::t(ui).accent);
-                        }
                         cell(
                             ui,
                             c,
@@ -691,42 +683,34 @@ fn level(v: f32, high: f32, critical: f32, zero: f32) -> Level {
 }
 
 /// Число справа и полоса нагрузки 2 px у нижнего края ячейки, растущая справа.
-fn number(ui: &mut egui::Ui, text: String, frac: f32, lv: Level, sel: bool) {
+fn number(ui: &mut egui::Ui, text: String, scale: Scale, lv: Level, sel: bool) {
     let t = theme::t(ui);
     let inner = ui.max_rect();
     let color = match lv {
-        Level::Zero if sel => t.weak,
+        _ if sel => t.seltext,
         Level::Zero => t.faint,
         Level::Critical => t.red,
         _ => t.text,
     };
-    let font = match lv {
-        Level::High | Level::Critical => theme::semibold(13.0),
-        _ => egui::FontId::proportional(13.0),
-    };
-    if lv != Level::Zero {
-        let w = (inner.width() * frac.clamp(0.0, 1.0)).max(2.0);
-        let bar_color = match lv {
-            _ if sel => t.weak,
-            Level::Critical => t.red,
-            Level::High => t.text,
-            _ => t.load,
-        };
-        let bar = egui::Rect::from_min_max(
-            egui::pos2(inner.right() - w, inner.bottom() - 2.0),
-            inner.right_bottom(),
-        );
-        ui.painter().rect_filled(bar, 0.0, bar_color);
+    // Шкала из восьми делений слева, число — справа, моноширинным шрифтом.
+    if inner.width() > Scale::WIDTH8 + 40.0 {
+        scale.paint(ui.painter(), t, inner.left_center(), 10.0);
     }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.add(egui::Label::new(RichText::new(text).font(font).color(color)).selectable(false));
+        ui.add(
+            egui::Label::new(RichText::new(text).font(theme::mono(theme::size::MONO)).color(color)).selectable(false),
+        );
     });
 }
 
 /// Подпись заголовка: 12 px, у отсортированного — треугольник.
 fn header_label(ui: &mut egui::Ui, inner: egui::Rect, c: Col, sort_desc: Option<bool>, color: egui::Color32) {
     let p = ui.painter();
-    let galley = p.layout_no_wrap(c.title().to_string(), egui::FontId::proportional(12.0), color);
+    let galley = p.layout_no_wrap(
+        c.title().to_string(),
+        egui::FontId::proportional(theme::size::SMALL),
+        color,
+    );
     let tri = if sort_desc.is_some() { 12.0 } else { 0.0 };
     let w = galley.size().x + tri;
     let x = if c.numeric() { inner.right() - w } else { inner.left() };
@@ -765,11 +749,13 @@ fn cell(
     };
     let right_plain = |ui: &mut egui::Ui, s: String| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(egui::Label::new(RichText::new(s).color(t.text)).selectable(false));
+            ui.add(egui::Label::new(RichText::new(s).color(if sel { t.seltext } else { t.text })).selectable(false));
         });
     };
     let dash = "—";
-    let name_color = if p.raw.suspended { t.amber } else { t.text };
+    // На выбранной строке весь текст — `seltext` поверх заливки `sel`.
+    let fg = |c: egui::Color32| if sel { t.seltext } else { c };
+    let name_color = fg(if p.raw.suspended { t.amber } else { t.text });
     match c {
         Col::Name => {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -778,7 +764,7 @@ fn cell(
                 let open = !collapsed.contains(&p.key());
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::click());
                 let g = if open { Glyph::ChevronDown } else { Glyph::ChevronRight };
-                glyphs::paint(ui.painter(), rect, g, if resp.hovered() { t.text } else { t.weak });
+                glyphs::paint(ui.painter(), rect, g, fg(if resp.hovered() { t.text } else { t.weak }));
                 if resp.clicked() {
                     acts.push(Act::ToggleNode(p.key()));
                 }
@@ -797,29 +783,47 @@ fn cell(
         Col::Pid => right_plain(ui, p.raw.pid.to_string()),
         Col::Status => {
             if p.raw.suspended {
-                plain(ui, l("Suspended", "Приостановлен"), t.amber);
+                plain(ui, l("Suspended", "Приостановлен"), fg(t.amber));
             } else {
-                plain(ui, l("Running", "Выполняется"), t.weak);
+                plain(ui, l("Running", "Выполняется"), fg(t.weak));
             }
         }
         Col::Cpu => {
             let v = r.total.map_or(p.cpu, |t| t.cpu);
-            number(ui, fmt::pct(v), v / lead.cpu, level(v, 50.0, 85.0, 0.05), sel)
+            number(
+                ui,
+                fmt::pct(v),
+                Scale::frac(v / 100.0, sel),
+                level(v, 50.0, 85.0, 0.05),
+                sel,
+            )
         }
         Col::Gpu => {
             let v = r.total.map_or(p.gpu, |t| t.gpu);
-            number(ui, fmt::pct(v), v / lead.gpu, level(v, 50.0, 85.0, 0.05), sel)
+            number(
+                ui,
+                fmt::pct(v),
+                Scale::frac(v / 100.0, sel),
+                level(v, 50.0, 85.0, 0.05),
+                sel,
+            )
         }
         Col::Memory => {
             let b = r.total.map_or(p.raw.private_ws, |t| t.mem);
             let total = mem_total.max(1) as f32;
-            number(
-                ui,
-                fmt::bytes(b),
-                b as f32 / lead.mem,
-                level(b as f32 / total, 0.10, 0.25, 0.0),
-                sel,
-            )
+            // Одно деление = 128 МБ.
+            let filled = if b == 0 {
+                0
+            } else {
+                (b.div_ceil(128 << 20) as usize).min(8)
+            };
+            let scale = Scale {
+                filled,
+                total: 8,
+                warn_from: 6,
+                selected: sel,
+            };
+            number(ui, fmt::bytes(b), scale, level(b as f32 / total, 0.10, 0.25, 0.0), sel)
         }
         Col::Disk => {
             let b = r.total.map_or(p.io_rate, |t| t.disk);
@@ -827,7 +831,7 @@ fn cell(
             number(
                 ui,
                 fmt::rate(b),
-                v / lead.disk,
+                Scale::frac(v / lead.disk, sel),
                 level(v, 50.0 * MB, 200.0 * MB, 0.05 * MB),
                 sel,
             )
@@ -836,12 +840,18 @@ fn cell(
             Some(b) => {
                 let v = b as f32;
                 // 50 и 200 Мбит/с
-                number(ui, fmt::bits(b), v / lead.net, level(v, 6.25e6, 25e6, 6250.0), sel)
+                number(
+                    ui,
+                    fmt::bits(b),
+                    Scale::frac(v / lead.net, sel),
+                    level(v, 6.25e6, 25e6, 6250.0),
+                    sel,
+                )
             }
-            None => number(ui, dash.into(), 0.0, Level::Zero, sel),
+            None => number(ui, dash.into(), Scale::frac(0.0, sel), Level::Zero, sel),
         },
-        Col::Publisher => plain(ui, p.info.company().unwrap_or(dash), t.text),
-        Col::Description => plain(ui, p.info.description().unwrap_or(dash), t.text),
+        Col::Publisher => plain(ui, p.info.company().unwrap_or(dash), fg(t.text)),
+        Col::Description => plain(ui, p.info.description().unwrap_or(dash), fg(t.text)),
         Col::Ppid => right_plain(
             ui,
             if p.raw.pid <= 4 {
@@ -850,7 +860,7 @@ fn cell(
                 p.raw.ppid.to_string()
             },
         ),
-        Col::User => plain(ui, p.info.user.as_deref().unwrap_or(dash), t.text),
+        Col::User => plain(ui, p.info.user.as_deref().unwrap_or(dash), fg(t.text)),
         Col::Threads => right_plain(ui, r.total.map_or(p.raw.threads as u64, |t| t.threads).to_string()),
         Col::Handles => right_plain(ui, fmt::num(r.total.map_or(p.raw.handles as u64, |t| t.handles))),
         Col::Bits => plain(
@@ -860,7 +870,7 @@ fn cell(
                 Some(false) => l("64-bit", "64 бит"),
                 None => dash,
             },
-            t.text,
+            fg(t.text),
         ),
         Col::Elevated => plain(
             ui,
@@ -869,11 +879,11 @@ fn cell(
                 Some(false) => l("No", "Нет"),
                 None => dash,
             },
-            t.text,
+            fg(t.text),
         ),
         Col::Session => right_plain(ui, p.raw.session.to_string()),
-        Col::StartTime => plain(ui, &fmt::datetime(p.raw.create_time), t.text),
-        Col::Path => plain(ui, p.info.path.as_deref().unwrap_or(dash), t.weak),
+        Col::StartTime => plain(ui, &fmt::datetime(p.raw.create_time), fg(t.text)),
+        Col::Path => plain(ui, p.info.path.as_deref().unwrap_or(dash), fg(t.weak)),
     }
 }
 

@@ -1,6 +1,6 @@
-//! Тема «Строгий монохром» (вариант A): нейтральные серые, один акцент,
-//! цвет — только для смысла (выделение, приостановлен, критично, нагрузка).
-//! Шрифты Segoe UI берутся из системы и в exe не встраиваются.
+//! Тема «Прибор» (направление 3): нейтральный серый без синевы, плотная сетка,
+//! моноширинные числа, приглушённый тёмно-бирюзовый — только для выбранного и активного.
+//! Шрифты (Segoe UI, Consolas) берутся из системы и в exe не встраиваются.
 
 use std::sync::Arc;
 
@@ -11,69 +11,91 @@ use eframe::egui::{
 /// Цвета темы — один в один из таблицы токенов макета.
 #[derive(Clone, Copy)]
 pub struct Tokens {
-    /// Фон таблицы и полей
+    /// Фон таблицы и страниц
     pub bg: Color32,
-    /// Панели: панель инструментов, заголовок таблицы, подробности, строка состояния
+    /// Панели: панель инструментов, заголовки таблиц, вкладки, строка состояния
     pub panel: Color32,
-    /// Боковое меню
+    /// Колонка разделов и заголовок окна
     pub side: Color32,
-    /// Поле ввода
+    /// Поле ввода и значения в рамке
     pub field: Color32,
+    /// Фон кнопок
+    pub btn: Color32,
     pub text: Color32,
     pub weak: Color32,
     /// Нули и неактивное
     pub faint: Color32,
-    /// Разделители строк
+    /// Сетка таблицы
     pub sep: Color32,
     /// Границы панелей и кнопок
     pub line: Color32,
+    /// Рамки переключателей и флажков
+    pub ctl: Color32,
     pub hover: Color32,
+    /// Заливка выбранной строки и включённой кнопки (текст на ней — `seltext`)
     pub sel: Color32,
+    pub seltext: Color32,
     pub accent: Color32,
+    /// Предупреждение: приостановлен, высокая нагрузка
     pub amber: Color32,
+    /// Опасность: не отвечает, критично
     pub red: Color32,
-    /// Полоса нагрузки
+    /// Заполненные деления шкалы нагрузки
     pub load: Color32,
+    /// Пустые деления шкалы
+    pub track: Color32,
+    /// Пустые деления шкалы на выбранной строке
+    pub tracksel: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-pub const DARK: Tokens = Tokens {
-    bg: hex(0x16181B),
-    panel: hex(0x1B1E22),
-    side: hex(0x131517),
-    field: hex(0x111315),
-    text: hex(0xE3E5E8),
-    weak: hex(0x8B9199),
-    faint: hex(0x5F656E),
-    sep: hex(0x2A2E34),
-    line: hex(0x363B42),
-    hover: hex(0x242930),
-    sel: hex(0x243850),
-    accent: hex(0x4F9CF9),
-    amber: hex(0xE0A93B),
-    red: hex(0xF0605A),
-    load: hex(0x6F7782),
+pub const LIGHT: Tokens = Tokens {
+    bg: hex(0xF7F7F5),
+    panel: hex(0xE8E8E5),
+    side: hex(0xDDDDD9),
+    field: hex(0xFFFFFF),
+    btn: hex(0xF7F7F5),
+    text: hex(0x1D1E1F),
+    weak: hex(0x5A5C5E),
+    faint: hex(0x979894),
+    sep: hex(0xE0E0DC),
+    line: hex(0xBEBEB9),
+    ctl: hex(0x77787A),
+    hover: hex(0xECECE9),
+    sel: hex(0x17666E),
+    seltext: hex(0xFFFFFF),
+    accent: hex(0x17666E),
+    amber: hex(0x946000),
+    red: hex(0xB3261E),
+    load: hex(0x6C6E70),
+    track: hex(0xDADAD6),
+    tracksel: hex(0x4D8B91),
 };
 
-pub const LIGHT: Tokens = Tokens {
-    bg: hex(0xFFFFFF),
-    panel: hex(0xF6F7F8),
-    side: hex(0xEEF0F2),
-    field: hex(0xFFFFFF),
-    text: hex(0x1B1E22),
-    weak: hex(0x636A73),
-    faint: hex(0xA0A6AE),
-    sep: hex(0xE6E9EC),
-    line: hex(0xD5D9DE),
-    hover: hex(0xEEF1F4),
-    sel: hex(0xDAE6F8),
-    accent: hex(0x1763D6),
-    amber: hex(0xA16800),
-    red: hex(0xC62828),
-    load: hex(0xA3AAB3),
+pub const DARK: Tokens = Tokens {
+    bg: hex(0x2E2E2D),
+    panel: hex(0x393938),
+    side: hex(0x262625),
+    field: hex(0x222221),
+    btn: hex(0x444443),
+    text: hex(0xE2E1DC),
+    weak: hex(0xAAA9A3),
+    faint: hex(0x777671),
+    sep: hex(0x3B3B3A),
+    line: hex(0x515150),
+    ctl: hex(0x8B8A85),
+    hover: hex(0x383837),
+    sel: hex(0x1B6770),
+    seltext: hex(0xFFFFFF),
+    accent: hex(0x55B3BC),
+    amber: hex(0xDDA83F),
+    red: hex(0xE96B5F),
+    load: hex(0x9B9A94),
+    track: hex(0x414140),
+    tracksel: hex(0x3F868E),
 };
 
 /// Токены текущей темы.
@@ -83,15 +105,24 @@ pub fn t(ui: &egui::Ui) -> &'static Tokens {
 
 /// Размеры из макета.
 pub mod size {
-    pub const ROW: f32 = 26.0;
-    pub const HEADER: f32 = 28.0;
-    pub const TOOLBAR: f32 = 40.0;
-    pub const STATUS: f32 = 26.0;
-    pub const SIDEBAR: f32 = 176.0;
-    pub const NAV_ITEM: f32 = 32.0;
+    pub const ROW: f32 = 22.0;
+    pub const HEADER: f32 = 24.0;
+    pub const TOOLBAR: f32 = 36.0;
+    pub const STATUS: f32 = 24.0;
+    pub const SIDEBAR: f32 = 84.0;
+    pub const NAV_ITEM: f32 = 56.0;
     pub const DETAILS: f32 = 340.0;
-    pub const CONTROL: f32 = 26.0;
-    pub const TREE_STEP: f32 = 16.0;
+    pub const CONTROL: f32 = 24.0;
+    pub const TREE_STEP: f32 = 14.0;
+    /// Основной текст и числа
+    pub const TEXT: f32 = 12.5;
+    pub const SMALL: f32 = 11.5;
+    pub const MONO: f32 = 12.0;
+}
+
+/// Моноширинный шрифт чисел (Consolas).
+pub fn mono(size: f32) -> FontId {
+    FontId::monospace(size)
 }
 
 pub const SEMIBOLD: &str = "semibold";
@@ -132,11 +163,11 @@ pub fn setup(ctx: &egui::Context) {
 
     ctx.all_styles_mut(|s| {
         s.text_styles = [
-            (TextStyle::Small, FontId::proportional(12.0)),
-            (TextStyle::Body, FontId::proportional(13.0)),
-            (TextStyle::Button, FontId::proportional(13.0)),
-            (TextStyle::Heading, semibold(15.0)),
-            (TextStyle::Monospace, FontId::monospace(12.0)),
+            (TextStyle::Small, FontId::proportional(size::SMALL)),
+            (TextStyle::Body, FontId::proportional(size::TEXT)),
+            (TextStyle::Button, FontId::proportional(size::TEXT)),
+            (TextStyle::Heading, semibold(13.5)),
+            (TextStyle::Monospace, FontId::monospace(size::MONO)),
         ]
         .into();
         s.spacing.item_spacing = egui::vec2(6.0, 6.0);
@@ -156,8 +187,8 @@ fn visuals(v: &mut egui::Visuals, t: &Tokens, dark: bool) {
     v.panel_fill = t.bg;
     v.window_fill = t.panel;
     v.window_stroke = Stroke::new(1.0, t.line);
-    v.window_corner_radius = CornerRadius::same(4);
-    v.menu_corner_radius = CornerRadius::same(3);
+    v.window_corner_radius = CornerRadius::same(2);
+    v.menu_corner_radius = CornerRadius::same(2);
     v.window_shadow = Shadow::NONE;
     v.popup_shadow = Shadow::NONE;
     v.extreme_bg_color = t.field;
@@ -168,9 +199,9 @@ fn visuals(v: &mut egui::Visuals, t: &Tokens, dark: bool) {
     v.error_fg_color = t.red;
 
     v.selection.bg_fill = t.sel;
-    v.selection.stroke = Stroke::new(1.0, t.accent);
+    v.selection.stroke = Stroke::new(1.0, t.seltext);
 
-    let r = CornerRadius::same(3);
+    let r = CornerRadius::same(2);
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = t.panel;
     w.noninteractive.weak_bg_fill = t.panel;
@@ -179,7 +210,7 @@ fn visuals(v: &mut egui::Visuals, t: &Tokens, dark: bool) {
     w.noninteractive.corner_radius = r;
 
     w.inactive.bg_fill = t.field;
-    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    w.inactive.weak_bg_fill = t.btn;
     w.inactive.bg_stroke = Stroke::new(1.0, t.line);
     w.inactive.fg_stroke = Stroke::new(1.0, t.text);
     w.inactive.corner_radius = r;
@@ -194,8 +225,8 @@ fn visuals(v: &mut egui::Visuals, t: &Tokens, dark: bool) {
 
     w.active.bg_fill = t.sel;
     w.active.weak_bg_fill = t.sel;
-    w.active.bg_stroke = Stroke::new(1.0, t.accent);
-    w.active.fg_stroke = Stroke::new(1.0, t.text);
+    w.active.bg_stroke = Stroke::new(1.0, t.sel);
+    w.active.fg_stroke = Stroke::new(1.0, t.seltext);
     w.active.corner_radius = r;
     w.active.expansion = 0.0;
 
@@ -207,8 +238,9 @@ fn visuals(v: &mut egui::Visuals, t: &Tokens, dark: bool) {
     tb.header_fill = t.panel;
     tb.header_stroke = Stroke::new(1.0, t.line);
     tb.row_stroke = Stroke::new(1.0, t.sep);
-    tb.column_stroke = Stroke::NONE;
-    tb.resize_stroke = Some(Stroke::new(1.0, Color32::TRANSPARENT));
+    tb.column_stroke = Stroke::new(1.0, t.sep);
+    // Сетка столбцов в теле таблицы (у изменяемых столбцов вместо column_stroke рисуется resize_stroke).
+    tb.resize_stroke = Some(Stroke::new(1.0, t.sep));
     tb.hovered_row_fill = Some(t.hover);
     tb.selected_row_fill = Some(t.sel);
     tb.outer_stroke = Stroke::NONE;

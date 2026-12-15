@@ -36,11 +36,11 @@ pub fn show(
 ) {
     let p = snap.get(key.0).filter(|p| p.key() == key);
     let t = theme::t(ui);
-    // Заголовок: иконка 32 px, имя полужирным, PID и состояние.
-    ui.add_space(12.0);
+    // Заголовок: иконка 24 px, имя полужирным, PID и состояние моноширинным.
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.add_space(10.0);
+        ui.spacing_mut().item_spacing.x = 9.0;
         icons.show_sized(ui, p.and_then(|p| p.info.path.as_deref()), crate::icons_ui::LARGE);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -58,11 +58,11 @@ pub fn show(
                     lf!("PID {} no longer exists", "PID {} больше не существует", key.0),
                 ),
             };
-            ui.add(egui::Label::new(RichText::new(name).font(theme::semibold(15.0)).color(t.text)).truncate());
-            ui.label(RichText::new(sub).size(12.0).color(t.weak));
+            ui.add(egui::Label::new(RichText::new(name).font(theme::semibold(13.5)).color(t.text)).truncate());
+            ui.label(RichText::new(sub).font(theme::mono(theme::size::SMALL)).color(t.weak));
         });
     });
-    ui.add_space(10.0);
+    ui.add_space(8.0);
     widgets::tabs(
         ui,
         tab,
@@ -81,14 +81,14 @@ pub fn show(
         return;
     }
     if *tab == Tab::Network {
-        egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             crate::net_ui::show(ui, snap, p, hist, dns, acts);
         });
         return;
     }
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
+        egui::Frame::new().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
             match *tab {
                 Tab::General => general(ui, p, det, loading, acts),
                 Tab::Origin => match p {
@@ -121,7 +121,7 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
 
     match &path {
         Some(path) => {
-            field(ui, l("Path", "Путь"), path.as_str());
+            widgets::mono_box(ui, l("Path", "Путь"), path);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if widgets::tool_button(ui, None, Some(l("Open folder", "Открыть папку")), false, false).clicked()
@@ -182,7 +182,9 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
         ),
     }
     match &d.cwd {
-        Ok(c) if !c.is_empty() => field(ui, l("Working folder", "Рабочая папка"), c.as_str()),
+        Ok(c) if !c.is_empty() => {
+            widgets::mono_box(ui, l("Working folder", "Рабочая папка"), c);
+        }
         Ok(_) => {}
         Err(e) => field(
             ui,
@@ -270,6 +272,7 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
             crate::i18n::core(radon_core::actions::priority_name(pc)),
         );
     }
+    widgets::kv_bottom(ui);
 }
 
 /// Цепочка «кто кого запустил» и объяснение простыми словами.
@@ -293,6 +296,7 @@ fn origin(ui: &mut egui::Ui, snap: &Snapshot, p: &Proc, acts: &mut Vec<Act>) {
             for s in svcs {
                 widgets::kv_row(ui, &s.name, s.display.as_str());
             }
+            widgets::kv_bottom(ui);
         });
     }
 

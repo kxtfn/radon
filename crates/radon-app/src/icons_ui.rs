@@ -11,7 +11,7 @@ use radon_core::icons::{self, IconRgba};
 /// Логический размер иконки в строке таблицы.
 pub const ICON: f32 = 16.0;
 /// Логический размер иконки в заголовке панели подробностей.
-pub const LARGE: f32 = 32.0;
+pub const LARGE: f32 = 24.0;
 
 enum Slot {
     Pending,

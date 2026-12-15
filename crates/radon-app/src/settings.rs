@@ -37,7 +37,7 @@ pub struct Settings {
     pub language: Language,
 }
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -71,8 +71,9 @@ pub fn load() -> Settings {
         s.columns = Col::DEFAULT.to_vec();
         s.widths.clear();
     }
-    if s.version < 3 {
-        // v3: ширины до этой версии сохранялись с полями ячейки и росли при каждом запуске.
+    if s.version < 4 {
+        // v3: ширины до этой версии сохранялись с полями ячейки и росли при каждом запуске;
+        // v4: дизайн «Прибор» с другими ширинами столбцов.
         s.widths.clear();
     }
     s.version = VERSION;
