@@ -201,6 +201,8 @@ pub struct SystemPage {
     last: Option<Box<Sample>>,
     hist: History,
     span: Span,
+    /// When "Copy all" was pressed, to show "Copied" for a moment.
+    copied: Option<std::time::Instant>,
     /// Snapshot debugging: scroll the page by this many points (`RADON_SHOT_SCROLL`).
     shot_scroll: Option<f32>,
 }
@@ -214,6 +216,7 @@ impl SystemPage {
             last: None,
             hist: History::default(),
             span: Span::M1,
+            copied: None,
             shot_scroll: std::env::var_os("RADON_SHOT")
                 .and_then(|_| std::env::var("RADON_SHOT_SCROLL").ok())
                 .and_then(|v| v.parse().ok()),
@@ -242,7 +245,11 @@ impl SystemPage {
         }
 
         ui.spacing_mut().item_spacing.y = 0.0;
-        self.header(ui);
+        // Snapshot debugging: RADON_SHOT_COPY=file.txt writes "Copy all" there on every frame.
+        let shot_copy = crate::shot::Shot::enabled()
+            .then(|| std::env::var_os("RADON_SHOT_COPY"))
+            .flatten();
+        let copy = self.header(ui) || shot_copy.is_some();
         let (Some(st), Some(last)) = (self.st.clone(), self.last.as_deref()) else {
             let t = theme::t(ui);
             ui.centered_and_justified(|ui| ui.label(RichText::new(l("Loading…", "Загрузка…")).color(t.weak)));
@@ -259,11 +266,25 @@ impl SystemPage {
         if let Some(y) = self.shot_scroll {
             area = area.vertical_scroll_offset(y);
         }
+        if copy {
+            widgets::copy_begin(ui.ctx());
+        }
         area.show(ui, |ui| layout(ui, &v, &cards));
+        if copy {
+            let text = widgets::copy_end(ui.ctx()).trim().to_string();
+            if let Some(path) = shot_copy {
+                let _ = std::fs::write(path, text);
+            } else {
+                ui.ctx().copy_text(text);
+                self.copied = Some(std::time::Instant::now());
+            }
+        }
     }
 
-    /// The bar above the cards: history span switch and uptime.
-    fn header(&mut self, ui: &mut Ui) {
+    /// The bar above the cards: history span switch, "Copy all" and uptime. True when
+    /// "Copy all" was clicked.
+    fn header(&mut self, ui: &mut Ui) -> bool {
+        let mut copy = false;
         let t = theme::t(ui);
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::TOOLBAR), Sense::hover());
         ui.painter().rect_filled(bar, 0.0, t.panel);
@@ -288,6 +309,22 @@ impl SystemPage {
                         self.span = s;
                     }
                 }
+                ui.add_space(8.0);
+                copy = widgets::tool_button(ui, None, Some(l("Copy all", "Копировать всё")), false, false)
+                    .on_hover_text(l(
+                        "Copy everything on this page as text. Right-click a row to copy just that row.",
+                        "Скопировать всё со страницы текстом. Правый клик по строке копирует только её.",
+                    ))
+                    .clicked();
+                if let Some(at) = self.copied {
+                    let left = std::time::Duration::from_secs(2).saturating_sub(at.elapsed());
+                    if left.is_zero() {
+                        self.copied = None;
+                    } else {
+                        ui.label(RichText::new(l("Copied", "Скопировано")).size(12.0).color(t.weak));
+                        ui.ctx().request_repaint_after(left);
+                    }
+                }
                 if let Some(s) = &self.last {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -301,6 +338,7 @@ impl SystemPage {
                 }
             },
         );
+        copy
     }
 }
 
@@ -1126,6 +1164,17 @@ fn card(
     body: impl FnOnce(&mut Ui),
 ) {
     let t = theme::t(ui);
+    widgets::copy_line(ui, String::new());
+    widgets::copy_line(
+        ui,
+        match &figure {
+            Some(f) => format!("{title} — {f}"),
+            None => title.to_string(),
+        },
+    );
+    if let Some(s) = sub.filter(|s| !s.is_empty()) {
+        widgets::copy_line(ui, s.to_string());
+    }
     egui::Frame::new()
         .fill(t.panel)
         .stroke(Stroke::new(1.0, t.line))
@@ -1197,6 +1246,8 @@ fn stats(ui: &mut Ui, items: &[(&str, String)]) {
         let (k, v) = &items[i];
         ui.add(egui::Label::new(RichText::new(*k).size(size::SMALL).color(t.weak)).truncate());
         ui.add(egui::Label::new(RichText::new(v).font(theme::mono(size::MONO)).color(t.text)).truncate());
+        widgets::copy_menu(ui, ui.min_rect(), ui.scope_id().with(("stat", i)), k, v);
+        widgets::copy_line(ui, format!("{k}: {v}"));
     });
 }
 

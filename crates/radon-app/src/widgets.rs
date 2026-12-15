@@ -210,6 +210,8 @@ const KV_KEY: f32 = 118.0;
 /// Call [`kv_top`] before the first row.
 pub fn kv_row(ui: &mut egui::Ui, key: &str, value: impl Into<egui::WidgetText>) {
     let t = theme::t(ui);
+    let value: egui::WidgetText = value.into();
+    let text = value.text().to_string();
     let left = ui.cursor().left();
     let full = ui.available_width();
     let top = ui.cursor().top();
@@ -252,6 +254,45 @@ pub fn kv_row(ui: &mut egui::Ui, key: &str, value: impl Into<egui::WidgetText>) 
     p.vline(left + 0.5, top..=bottom, Stroke::new(1.0, t.line));
     p.vline(left + full - 0.5, top..=bottom, Stroke::new(1.0, t.line));
     p.hline(left..=left + full, bottom - 0.5, Stroke::new(1.0, t.sep));
+    let row = Rect::from_min_max(egui::pos2(left, top), egui::pos2(left + full, bottom));
+    copy_menu(ui, row, ui.scope_id().with(("kv", key, top as i32)), key, &text);
+    copy_line(ui, format!("{key}: {text}"));
+}
+
+/// Right-click menu over `rect`: copy the value or the whole "key: value" line.
+pub fn copy_menu(ui: &egui::Ui, rect: Rect, id: egui::Id, key: &str, value: &str) {
+    use crate::i18n::l;
+    ui.interact(rect, id, Sense::click()).context_menu(|ui| {
+        if ui.button(l("Copy value", "Копировать значение")).clicked() {
+            ui.ctx().copy_text(value.to_string());
+            ui.close();
+        }
+        if ui.button(l("Copy row", "Копировать строку")).clicked() {
+            ui.ctx().copy_text(format!("{key}: {value}"));
+            ui.close();
+        }
+    });
+}
+
+/// Collects the lines of a page for "Copy all": while [`copy_begin`] is active, property rows,
+/// figures and card titles add themselves here.
+#[derive(Clone, Default)]
+struct CopyBuffer(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+pub fn copy_begin(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, CopyBuffer::default()));
+}
+
+/// Ends collection and returns the text.
+pub fn copy_end(ctx: &egui::Context) -> String {
+    let buf = ctx.data_mut(|d| d.remove_temp::<CopyBuffer>(egui::Id::NULL));
+    buf.map(|b| b.0.lock().unwrap().join("\n")).unwrap_or_default()
+}
+
+pub fn copy_line(ui: &egui::Ui, line: String) {
+    if let Some(b) = ui.data(|d| d.get_temp::<CopyBuffer>(egui::Id::NULL)) {
+        b.0.lock().unwrap().push(line);
+    }
 }
 
 /// Top border of the property table.
