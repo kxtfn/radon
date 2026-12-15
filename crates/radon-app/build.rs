@@ -23,7 +23,7 @@ fn main() {
     std::fs::write(&ico, build_ico()).expect("radon.ico");
     let rc = out.join("radon.rc");
     let ico_path = ico.to_string_lossy().replace('\\', "/");
-    std::fs::write(&rc, format!("1 ICON \"{ico_path}\"\n")).expect("radon.rc");
+    std::fs::write(&rc, format!("1 ICON \"{ico_path}\"\n{}", version_info())).expect("radon.rc");
 
     if target.ends_with("-gnu") || target.ends_with("-gnullvm") {
         let obj = out.join("radon-icon.o");
@@ -98,4 +98,39 @@ fn dib(size: u32, rgba: &[u8]) -> Vec<u8> {
     let row = size.div_ceil(32) * 4;
     d.extend(std::iter::repeat_n(0u8, (row * size) as usize));
     d
+}
+
+/// Version information: Windows (Task Manager, Explorer, Radon itself) shows the
+/// FileDescription "Radon" instead of the file name radon.exe.
+fn version_info() -> String {
+    let ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let mut n = ver.split('.').map(|x| x.parse::<u16>().unwrap_or(0)).chain(std::iter::repeat(0));
+    let (a, b, c) = (n.next().unwrap(), n.next().unwrap(), n.next().unwrap());
+    format!(
+        r#"1 VERSIONINFO
+FILEVERSION {a},{b},{c},0
+PRODUCTVERSION {a},{b},{c},0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Radon"
+      VALUE "FileDescription", "Radon"
+      VALUE "FileVersion", "{ver}"
+      VALUE "InternalName", "radon"
+      VALUE "OriginalFilename", "radon.exe"
+      VALUE "ProductName", "Radon"
+      VALUE "ProductVersion", "{ver}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#
+    )
 }
