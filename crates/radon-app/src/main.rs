@@ -6,12 +6,14 @@ mod app;
 mod apps_ui;
 mod details_ui;
 mod fmt;
+mod glcheck;
 mod glyphs;
 mod i18n;
 mod icons_ui;
 mod logo;
 mod net_ui;
 mod procs;
+mod renderer;
 mod selcopy;
 mod services_kb;
 mod services_ui;
@@ -27,66 +29,62 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-fn main() -> eframe::Result {
+fn main() {
+    let start = renderer::Start::from_env();
+    renderer::install_panic_log();
+    // After a renderer restart, let the parent close and release the single-instance mutex.
+    start.wait_for_parent();
     // Windows passes the taskmgr replacement arguments like "C:\Windows\system32\taskmgr.exe /0".
     // They are not needed: we only look at our own flag.
     let elevated_restart = std::env::args().any(|a| a == "--elevated-restart");
     let shot_mode = shot::Shot::enabled();
-    let _instance = if shot_mode {
+    let instance = if shot_mode {
         None
     } else {
-        let Some(h) = single::acquire(elevated_restart) else {
-            return Ok(());
+        let Some(h) = single::acquire(elevated_restart || start.is_restart()) else {
+            return;
         };
         Some(h)
     };
-    install_panic_log();
 
     let (settings, warning) = settings::load();
     i18n::set(settings.language);
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(app::TITLE)
-            .with_icon(Arc::new(egui::IconData {
-                rgba: logo::rasterize(64),
-                width: 64,
-                height: 64,
-            }))
-            .with_inner_size([1180.0, 700.0])
-            .with_min_inner_size([760.0, 420.0])
-            // The design-check snapshot is drawn off screen so it does not get in the way.
-            .with_position(if shot_mode { [-4000.0, -4000.0] } else { [80.0, 60.0] }),
-        // No vsync: the Intel OpenGL driver busy-waits for the screen refresh and burns
-        // ~40 ms of CPU per frame. We cap the frame rate ourselves (see RadonApp::logic).
-        glow_options: eframe::egui_glow::GlowConfiguration {
-            vsync: false,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    eframe::run_native(
-        app::TITLE,
-        options,
-        Box::new(|cc| Ok(Box::new(app::RadonApp::new(cc, settings, warning)))),
-    )
-}
-
-/// Panics are written to radon.log next to the exe.
-fn install_panic_log() {
-    let default = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if let Ok(exe) = std::env::current_exe() {
-            let log = exe.with_file_name("radon.log");
-            let line = format!(
-                "[{}] {info}\n",
-                radon_core::util::format_local_time(radon_core::util::now_filetime())
-            );
-            let _ = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log)
-                .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(app::TITLE)
+        .with_icon(Arc::new(egui::IconData {
+            rgba: logo::rasterize(64),
+            width: 64,
+            height: 64,
+        }))
+        .with_inner_size([1180.0, 700.0])
+        .with_min_inner_size([760.0, 420.0])
+        // The design-check snapshot is drawn off screen so it does not get in the way.
+        .with_position(if shot_mode { [-4000.0, -4000.0] } else { [80.0, 60.0] });
+    let renderer = start.choose();
+    let result =
+        if renderer == renderer::Renderer::OpenGl && std::env::var("RADON_TEST_NO_GL").is_ok_and(|v| v != "probe") {
+            Err("OpenGL disabled by RADON_TEST_NO_GL".to_string())
+        } else {
+            eframe::run_native(
+                app::TITLE,
+                renderer::options(renderer, viewport),
+                Box::new(|cc| {
+                    renderer::record(cc);
+                    Ok(Box::new(app::RadonApp::new(cc, settings, warning)))
+                }),
+            )
+            .map_err(|e| e.to_string())
+        };
+    if let Err(error) = result {
+        let error = format!("{error} (after {} ms)", renderer::since_start());
+        renderer::log(&format!("{renderer:?} failed: {error}"));
+        // A window system can be created only once per process: try Direct3D in a new one.
+        // The single-instance mutex goes first; the new process also waits for this one to exit.
+        drop(instance);
+        if renderer == renderer::Renderer::OpenGl && renderer::restart_on_direct3d() {
+            return;
         }
-        default(info);
-    }));
+        renderer::fail(renderer, &error);
+        std::process::exit(1);
+    }
 }

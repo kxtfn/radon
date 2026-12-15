@@ -13,5 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 windows.workspace = true
 raw-window-handle = "0.6"
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "wgpu_no_default_features", "default_fonts", "clipboard"] }
+# Direct3D 12 only, for machines without OpenGL 3 (see src/renderer.rs). Same major as eframe's.
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "wgsl"] }
 egui_extras = { version = "0.38", default-features = false }
