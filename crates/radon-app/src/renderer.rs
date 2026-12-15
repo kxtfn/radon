@@ -46,6 +46,11 @@ pub fn since_start() -> u128 {
     STARTED.get().map_or(0, |t| t.elapsed().as_millis())
 }
 
+/// The window is drawn by the CPU (WARP): every frame is expensive.
+pub fn software() -> bool {
+    IN_USE.get().is_some_and(|(_, soft)| *soft)
+}
+
 /// "OpenGL" or "Direct3D 12 · <adapter> (software)" in the current language.
 pub fn graphics() -> Option<String> {
     let (name, soft) = IN_USE.get()?;
