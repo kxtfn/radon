@@ -1,4 +1,4 @@
-//! Правая панель: подробности о выбранном процессе.
+//! Right panel: details of the selected process.
 
 use crate::i18n::l;
 use crate::lf;
@@ -36,7 +36,7 @@ pub fn show(
 ) {
     let p = snap.get(key.0).filter(|p| p.key() == key);
     let t = theme::t(ui);
-    // Заголовок: иконка 24 px, имя полужирным, PID и состояние моноширинным.
+    // Header: 24 px icon, bold name, PID and state in monospace.
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.add_space(10.0);
@@ -275,7 +275,7 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
     widgets::kv_bottom(ui);
 }
 
-/// Цепочка «кто кого запустил» и объяснение простыми словами.
+/// The "who started whom" chain and a plain-language explanation.
 fn origin(ui: &mut egui::Ui, snap: &Snapshot, p: &Proc, acts: &mut Vec<Act>) {
     ui.label(RichText::new(origin_summary(snap, p)).strong());
     ui.add_space(10.0);
@@ -542,7 +542,7 @@ fn resources(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>) {
 }
 
 fn modules(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
-    // Те же поля 12 px, что и у остальных вкладок.
+    // The same 12 px margins as the other tabs.
     egui::Frame::new()
         .inner_margin(egui::Margin {
             left: 12,

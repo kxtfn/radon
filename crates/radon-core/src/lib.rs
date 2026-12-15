@@ -1,4 +1,4 @@
-//! Ядро Radon: сбор данных о системе без зависимостей от интерфейса.
+//! Radon core: system data collection with no dependency on the UI.
 
 #![cfg(windows)]
 

@@ -1,4 +1,4 @@
-//! Действия над настоящим процессом, который тест запускает сам.
+//! Actions on a real process that the test starts itself.
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -20,25 +20,25 @@ fn suspend_resume_kill_own_child() {
     let pid = child.id();
     std::thread::sleep(Duration::from_millis(300));
 
-    let p = find(pid).expect("процесс виден в снимке");
-    assert_eq!(p.ppid, std::process::id(), "родитель — тестовый процесс");
+    let p = find(pid).expect("process is visible in the snapshot");
+    assert_eq!(p.ppid, std::process::id(), "parent is the test process");
     assert!(!p.suspended);
 
-    actions::suspend(pid, false).expect("приостановить");
+    actions::suspend(pid, false).expect("suspend");
     assert!(
         find(pid).unwrap().suspended,
-        "после NtSuspendProcess все потоки приостановлены"
+        "after NtSuspendProcess all threads are suspended"
     );
 
-    actions::suspend(pid, true).expect("возобновить");
+    actions::suspend(pid, true).expect("resume");
     assert!(!find(pid).unwrap().suspended);
 
-    actions::set_priority(pid, 0x4000).expect("приоритет ниже среднего");
+    actions::set_priority(pid, 0x4000).expect("below normal priority");
     assert_eq!(find(pid).unwrap().base_priority, 6);
 
-    actions::kill(pid).expect("завершить");
+    actions::kill(pid).expect("terminate");
     let status = child.wait().unwrap();
-    assert_eq!(status.code(), Some(1), "TerminateProcess с кодом 1");
+    assert_eq!(status.code(), Some(1), "TerminateProcess with exit code 1");
     assert!(find(pid).is_none());
 }
 

@@ -1,4 +1,4 @@
-//! Вкладка «Сеть» в подробностях процесса: трафик, график и соединения.
+//! The "Network" tab in process details: traffic, a chart and connections.
 
 use crate::i18n::l;
 use crate::lf;
@@ -12,7 +12,7 @@ use radon_core::net::{self, Lookup, Proto, Resolver};
 use crate::procs::Act;
 use crate::{fmt, theme};
 
-/// Последние 60 замеров (отправка, приём) байт/с для выбранного процесса.
+/// The last 60 samples of (send, receive) bytes/s for the selected process.
 pub type History = VecDeque<(u64, u64)>;
 pub const HISTORY_LEN: usize = 60;
 
@@ -96,7 +96,7 @@ pub fn show(
         return;
     };
     let mut conns: Vec<&net::Conn> = all.iter().filter(|c| c.pid == p.raw.pid).collect();
-    // Сначала установленные, потом ожидающие подключений, потом UDP.
+    // Established first, then listening, then UDP.
     conns.sort_by_key(|c| {
         let rank = match (c.proto, c.state) {
             (Proto::Tcp, 5) => 0,
@@ -199,7 +199,7 @@ pub fn show(
         });
 }
 
-/// Простой график: приём — акцентным цветом, отправка — приглушённым.
+/// A simple chart: receive in the accent color, send in a muted one.
 fn graph(ui: &mut egui::Ui, hist: &History) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), egui::Sense::hover());
     let v = ui.visuals();

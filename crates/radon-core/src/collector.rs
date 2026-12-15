@@ -1,5 +1,5 @@
-//! Фоновый сбор данных. Раз в интервал делает снимок и отправляет его в интерфейс.
-//! Интерфейс никогда не ждёт данных: он рисует последний полученный снимок.
+//! Background data collection. Takes a snapshot every interval and sends it to the UI.
+//! The UI never waits for data: it draws the latest snapshot it received.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,27 +16,27 @@ use crate::procinfo::{self, StaticInfo};
 use crate::services::{self, SvcRef};
 use crate::util::ft_to_u64;
 
-/// Процесс в снимке: сырые счётчики + вычисленные скорости + кэшированные сведения.
+/// A process in the snapshot: raw counters + computed rates + cached info.
 #[derive(Clone, Debug)]
 pub struct Proc {
     pub raw: RawProc,
-    /// Загрузка ЦП, % от всех логических процессоров
+    /// CPU usage, % of all logical processors
     pub cpu: f32,
-    /// Чтение + запись, байт/с
+    /// Read + write, bytes/s
     pub io_rate: u64,
-    /// Загрузка видеокарты, % (максимум по движкам)
+    /// GPU usage, % (maximum across engines)
     pub gpu: f32,
-    /// Сетевой трафик; None — наблюдение за трафиком выключено
+    /// Network traffic; None means traffic monitoring is off
     pub net: Option<NetStat>,
     pub info: Arc<StaticInfo>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NetStat {
-    /// Байт/с
+    /// Bytes/s
     pub send_rate: u64,
     pub recv_rate: u64,
-    /// Байт с момента включения наблюдения
+    /// Bytes since monitoring was turned on
     pub sent: u64,
     pub received: u64,
 }
@@ -47,13 +47,13 @@ impl NetStat {
     }
 }
 
-/// Состояние наблюдения за трафиком.
+/// Traffic monitoring state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum NetStatus {
-    /// Не запрошено (нет столбца «Сеть» и не открыта вкладка «Сеть»)
+    /// Not requested (no "Network" column and the "Network" tab is not open)
     #[default]
     Off,
-    /// Нужны права администратора
+    /// Requires administrator rights
     NeedAdmin,
     Running,
     Error(String),
@@ -68,7 +68,7 @@ impl Proc {
     }
 }
 
-/// Процесс, который уже завершился, но мог быть чьим-то родителем.
+/// A process that has already exited but may have been someone's parent.
 #[derive(Clone, Debug)]
 pub struct Exited {
     pub pid: u32,
@@ -86,14 +86,14 @@ pub struct Snapshot {
     pub mem_total: u64,
     pub mem_used: u64,
     pub ncpu: u32,
-    /// Общая загрузка видеокарты; None — счётчики недоступны
+    /// Total GPU usage; None means the counters are unavailable
     pub gpu_total: Option<f32>,
     pub threads_total: u64,
     pub handles_total: u64,
     pub services: Arc<HashMap<u32, Vec<SvcRef>>>,
     pub exited: Arc<Vec<Exited>>,
     pub net_status: NetStatus,
-    /// Все соединения системы; собираются, только когда открыта вкладка «Сеть»
+    /// All system connections; collected only while the "Network" tab is open
     pub conns: Option<Arc<Vec<crate::net::Conn>>>,
 }
 
@@ -102,8 +102,8 @@ impl Snapshot {
         self.index.get(&pid).map(|&i| &self.procs[i])
     }
 
-    /// Родитель с проверкой на повторное использование PID:
-    /// настоящий родитель обязательно запущен раньше ребёнка.
+    /// Parent, checked against PID reuse:
+    /// a real parent always starts before its child.
     pub fn parent_of(&self, p: &RawProc) -> Option<&Proc> {
         if p.ppid == p.pid || p.ppid == 0 {
             return None;
@@ -125,14 +125,14 @@ pub enum Cmd {
     RefreshNow,
 }
 
-/// Флаги, которые интерфейс выставляет без сообщений: читаются на каждом тике.
+/// Flags the UI sets without messages: read on every tick.
 #[derive(Default)]
 pub struct Flags {
-    /// Окно свёрнуто: опрашивать реже и не будить интерфейс.
+    /// The window is minimized: poll less often and don't wake the UI.
     pub minimized: AtomicBool,
-    /// Нужен трафик по процессам (столбец «Сеть» или вкладка «Сеть»).
+    /// Per-process traffic is needed (the "Network" column or the "Network" tab).
     pub want_traffic: AtomicBool,
-    /// Нужен список соединений (открыта вкладка «Сеть»).
+    /// The connection list is needed (the "Network" tab is open).
     pub want_conns: AtomicBool,
 }
 
@@ -152,13 +152,13 @@ impl Collector {
             .name("radon-collector".into())
             .spawn(move || {
                 let mut state = State::new(interval);
-                // Паника внутри тика не должна убивать сбор: начинаем заново.
+                // A panic inside a tick must not kill collection: start over.
                 loop {
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         state.run(&cmd_rx, &snap_tx, &flags2, &*notify)
                     }));
                     match r {
-                        Ok(()) => break, // канал закрыт — приложение завершается
+                        Ok(()) => break, // channel closed: the application is exiting
                         Err(_) => {
                             let iv = state.interval;
                             state = State::new(iv);
@@ -272,11 +272,11 @@ impl State {
         let raws = self.query.query().ok()?;
         let elapsed = self.last_at.map(|t| now.duration_since(t)).unwrap_or_default();
         self.last_at = Some(now);
-        // В 100-нс интервалах, на все логические процессоры.
+        // In 100 ns units, across all logical processors.
         let budget = (elapsed.as_nanos() as f64 / 100.0) * self.ncpu as f64;
         let secs = elapsed.as_secs_f64();
 
-        // Службы меняются редко: обновляем раз в 5 с.
+        // Services change rarely: refresh every 5 s.
         if self
             .services_at
             .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(5))
@@ -357,7 +357,7 @@ impl State {
         self.prev = next_prev;
         self.net_prev = net_next;
 
-        // Завершившиеся процессы: убираем из кэша, запоминаем имя для «Происхождения».
+        // Exited processes: drop them from the cache, remember the name for "Origin".
         let alive: std::collections::HashSet<(u32, i64)> = procs.iter().map(|p| p.key()).collect();
         let dead: Vec<(u32, i64)> = self.names.keys().filter(|k| !alive.contains(k)).copied().collect();
         if !dead.is_empty() {
@@ -401,7 +401,7 @@ impl State {
         })
     }
 
-    /// Включает или выключает ETW-сессию трафика по запросу интерфейса.
+    /// Starts or stops the ETW traffic session as the UI requests.
     fn update_traffic(&mut self, want: bool, now: Instant) -> NetStatus {
         if !want {
             if self.traffic.take().is_some() {
@@ -413,7 +413,7 @@ impl State {
             return NetStatus::NeedAdmin;
         }
         if self.traffic.is_none() {
-            // После ошибки пробуем снова не чаще раза в 30 секунд.
+            // After an error, retry no more than once every 30 seconds.
             if let Some((e, at)) = &self.traffic_error
                 && now.duration_since(*at) < Duration::from_secs(30)
             {
@@ -441,7 +441,7 @@ impl State {
         let cur = (ft_to_u64(&idle), ft_to_u64(&kernel), ft_to_u64(&user));
         let r = match self.sys_prev {
             Some((i0, k0, u0)) => {
-                let total = (cur.1 - k0) + (cur.2 - u0); // kernel включает idle
+                let total = (cur.1 - k0) + (cur.2 - u0); // kernel includes idle
                 let idle = cur.0 - i0;
                 if total == 0 {
                     0.0

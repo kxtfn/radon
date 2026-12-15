@@ -1,4 +1,4 @@
-//! Radon — лёгкий диспетчер задач для Windows.
+//! Radon: a lightweight task manager for Windows.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -27,8 +27,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 fn main() -> eframe::Result {
-    // Windows передаёт заменителю taskmgr аргументы вида "C:\Windows\system32\taskmgr.exe /0".
-    // Они не нужны: смотрим только на свой флаг.
+    // Windows passes the taskmgr replacement arguments like "C:\Windows\system32\taskmgr.exe /0".
+    // They are not needed: we only look at our own flag.
     let elevated_restart = std::env::args().any(|a| a == "--elevated-restart");
     let shot_mode = shot::Shot::enabled();
     let _instance = if shot_mode {
@@ -53,10 +53,10 @@ fn main() -> eframe::Result {
             }))
             .with_inner_size([1180.0, 700.0])
             .with_min_inner_size([760.0, 420.0])
-            // Снимок для проверки дизайна рисуется за пределами экрана, чтобы не мешать.
+            // The design-check snapshot is drawn off screen so it does not get in the way.
             .with_position(if shot_mode { [-4000.0, -4000.0] } else { [80.0, 60.0] }),
-        // Без vsync: драйвер Intel OpenGL ждёт обновления экрана в активном цикле и тратит
-        // ~40 мс процессора на кадр. Частоту кадров ограничиваем сами (см. RadonApp::logic).
+        // No vsync: the Intel OpenGL driver busy-waits for the screen refresh and burns
+        // ~40 ms of CPU per frame. We cap the frame rate ourselves (see RadonApp::logic).
         glow_options: eframe::egui_glow::GlowConfiguration {
             vsync: false,
             ..Default::default()
@@ -70,7 +70,7 @@ fn main() -> eframe::Result {
     )
 }
 
-/// Паники пишутся в radon.log рядом с exe.
+/// Panics are written to radon.log next to the exe.
 fn install_panic_log() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

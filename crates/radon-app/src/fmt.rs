@@ -1,6 +1,6 @@
-//! Форматирование чисел, единиц и дат на языке интерфейса:
-//! английский — «812.4 MB», «3.1%», «2026-12-15 14:03:22»;
-//! русский — «812,4 МБ», «3,1 %», «15.12.2026 14:03:22».
+//! Formatting of numbers, units and dates in the UI language:
+//! English: "812.4 MB", "3.1%", "2026-12-15 14:03:22";
+//! Russian: "812,4 МБ", "3,1 %", "15.12.2026 14:03:22".
 
 use crate::i18n::{is_ru, l};
 
@@ -24,7 +24,7 @@ pub fn bytes(b: u64) -> String {
 }
 
 pub fn rate(b: u64) -> String {
-    // Обычное округление: фоновая мелочь меньше 0,05 МБ/с показывается как «0», чтобы не шуметь.
+    // Normal rounding: background noise under 0.05 MB/s shows as "0" to keep it quiet.
     let mb = b as f64 / 1024.0 / 1024.0;
     let unit = l("MB/s", "МБ/с");
     if mb < 0.05 {
@@ -33,7 +33,7 @@ pub fn rate(b: u64) -> String {
     format!("{} {unit}", dec(mb, 1))
 }
 
-/// Сетевая скорость из байт/с: «1.2 Mbps» / «1,2 Мбит/с».
+/// Network speed from bytes/s: "1.2 Mbps" / "1,2 Мбит/с".
 pub fn bits(bytes_per_sec: u64) -> String {
     let mbit = bytes_per_sec as f64 * 8.0 / 1_000_000.0;
     let unit = l("Mbps", "Мбит/с");
@@ -51,7 +51,7 @@ pub fn pct(v: f32) -> String {
     }
 }
 
-/// Число с разделением разрядов: «12,345» / «12 345».
+/// Number with digit grouping: "12,345" / "12 345".
 pub fn num(n: u64) -> String {
     let sep = if is_ru() { '\u{202F}' } else { ',' };
     let s = n.to_string();
@@ -65,7 +65,7 @@ pub fn num(n: u64) -> String {
     out
 }
 
-/// Длительность: «2 h 14 min» / «2 ч 14 мин».
+/// Duration: "2 h 14 min" / "2 ч 14 мин".
 pub fn duration(secs: u64) -> String {
     let (d, h, m, s) = (secs / 86400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
     let (ud, uh, um, us) = if is_ru() {
@@ -84,7 +84,7 @@ pub fn duration(secs: u64) -> String {
     }
 }
 
-/// Дата и время из FILETIME в местном часовом поясе.
+/// Date and time from FILETIME in the local time zone.
 pub fn datetime(ft: i64) -> String {
     match radon_core::util::filetime_to_local(ft) {
         Some(t) if is_ru() => format!(
@@ -104,7 +104,7 @@ mod tests {
     use super::*;
     use crate::i18n::{Language, set};
 
-    // Язык — глобальная настройка, поэтому обе проверки в одном тесте, по очереди.
+    // The language is a global setting, so both checks are in one test, one after the other.
     #[test]
     fn formats_in_both_languages() {
         set(Language::Russian);

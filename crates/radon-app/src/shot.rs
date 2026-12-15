@@ -1,10 +1,10 @@
-//! Отладочный снимок окна для проверки дизайна без управления экраном.
+//! Debug window snapshot for checking the design without controlling the screen.
 //!
-//! `RADON_SHOT=файл.bmp` — открыть окно за пределами экрана, дождаться данных,
-//! сохранить кадр в BMP и закрыться. Дополнительно:
-//! `RADON_SHOT_SELECT=имя.exe` — выбрать процесс, `RADON_SHOT_TAB=origin|resources|modules|network`,
+//! `RADON_SHOT=file.bmp`: open the window off screen, wait for data,
+//! save a frame as BMP and exit. Also:
+//! `RADON_SHOT_SELECT=name.exe` selects a process, `RADON_SHOT_TAB=origin|resources|modules|network`,
 //! `RADON_SHOT_THEME=dark|light`, `RADON_SHOT_SECTION=services`, `RADON_SHOT_LANG=ru|en`.
-//! Настройки пользователя в этом режиме не сохраняются, «одна копия» не проверяется.
+//! User settings are not saved in this mode, and "single instance" is not checked.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -21,18 +21,18 @@ pub struct Shot {
     pub theme: Option<String>,
     pub section: Option<String>,
     pub lang: Option<String>,
-    /// Перетащить правую границу столбца: (имя столбца, сдвиг в точках). `RADON_SHOT_DRAG=Status:60`
+    /// Drag a column's right edge: (column name, offset in points). `RADON_SHOT_DRAG=Status:60`
     pub drag: Option<(String, f32)>,
     drag_events: VecDeque<egui::Event>,
     drag_started: bool,
-    /// Сколько секунд работать до снимка (для поиска утечек), по умолчанию 4,5
+    /// How many seconds to run before the snapshot (for leak hunting); 4.5 by default
     hold: f32,
     start: Instant,
-    /// Сколько кадров нарисовано (для замера стоимости кадра)
+    /// Number of frames drawn (to measure frame cost)
     pub frames: u64,
-    /// Суммарное время построения кадров (ui), мкс
+    /// Total frame build time (ui), µs
     pub ui_us: u64,
-    /// Время кадра по eframe (без ожидания vsync), мкс
+    /// Frame time according to eframe (without waiting for vsync), µs
     pub frame_us: u64,
     stage: u8,
     done: Arc<AtomicBool>,
@@ -69,16 +69,16 @@ impl Shot {
         std::env::var_os("RADON_SHOT").is_some()
     }
 
-    /// Возвращает true, когда пора выбрать процесс и вкладку (один раз).
+    /// Returns true when it is time to select the process and tab (once).
     pub fn step(&mut self, ctx: &egui::Context) -> bool {
         self.frames += 1;
         if self.stage < 2 && self.hold <= 5.0 {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else if std::env::var_os("RADON_SHOT_SPIN").is_some() {
-            // Непрерывная перерисовка — как при движении мыши над окном.
+            // Continuous repainting, as when the mouse moves over the window.
             ctx.request_repaint();
         } else {
-            // Долгий прогон — как в обычной работе: перерисовка только по данным.
+            // Long run, as in normal use: repaint only on new data.
             ctx.request_repaint_after(Duration::from_secs(1));
         }
         let t = self.start.elapsed();
@@ -116,14 +116,14 @@ impl Shot {
 }
 
 impl Shot {
-    /// Пора ли начинать перетаскивание (данные уже есть, снимок ещё не сделан).
+    /// Whether it is time to start dragging (data is in, the snapshot is not taken yet).
     pub fn wants_drag(&self) -> Option<&(String, f32)> {
         (self.stage == 1 && !self.drag_started && self.start.elapsed() >= Duration::from_millis(2500))
             .then_some(self.drag.as_ref())
             .flatten()
     }
 
-    /// Нажать в `from`, провести за 8 кадров до `to`, отпустить.
+    /// Press at `from`, move to `to` over 8 frames, release.
     pub fn start_drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
         use egui::{Event, Modifiers, PointerButton};
         self.drag_started = true;
@@ -147,13 +147,13 @@ impl Shot {
         e.push_back(Event::PointerMoved(to + egui::vec2(0.0, 200.0)));
     }
 
-    /// Одно событие мыши на кадр.
+    /// One mouse event per frame.
     pub fn next_event(&mut self) -> Option<egui::Event> {
         self.drag_events.pop_front()
     }
 }
 
-/// 24-битный BMP снизу вверх.
+/// 24-bit bottom-up BMP.
 fn bmp(img: &ColorImage) -> Vec<u8> {
     let (w, h) = (img.width() as u32, img.height() as u32);
     let row = (w * 3).div_ceil(4) * 4;

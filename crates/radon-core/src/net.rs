@@ -1,4 +1,4 @@
-//! Сеть процессов: соединения TCP/UDP, трафик по процессам (ETW) и обратный DNS.
+//! Process networking: TCP/UDP connections, per-process traffic (ETW) and reverse DNS.
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -10,7 +10,7 @@ use windows::Win32::NetworkManagement::IpHelper::{
     MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
 
-// ───────────────────────────── Соединения ─────────────────────────────
+// ───────────────────────────── Connections ─────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proto {
@@ -22,9 +22,9 @@ pub enum Proto {
 pub struct Conn {
     pub proto: Proto,
     pub local: SocketAddr,
-    /// Для UDP и прослушивающих TCP-сокетов удалённой стороны нет.
+    /// UDP and listening TCP sockets have no remote side.
     pub remote: Option<SocketAddr>,
-    /// Состояние TCP (MIB_TCP_STATE), для UDP 0
+    /// TCP state (MIB_TCP_STATE), 0 for UDP
     pub state: u32,
     pub pid: u32,
 }
@@ -37,7 +37,7 @@ fn port(p: u32) -> u16 {
     u16::from_be(p as u16)
 }
 
-/// Таблица целиком: буфер с числом строк в начале и строками следом.
+/// The whole table: a buffer with the row count at the start followed by the rows.
 fn table(f: impl Fn(Option<*mut core::ffi::c_void>, &mut u32) -> u32) -> Option<Vec<u64>> {
     let mut size = 16 * 1024u32;
     for _ in 0..4 {
@@ -55,7 +55,7 @@ unsafe fn rows<T: Copy>(buf: &[u64]) -> Vec<T> {
     unsafe {
         let base = buf.as_ptr().cast::<u8>();
         let n = std::ptr::read_unaligned(base.cast::<u32>()) as usize;
-        // Строки идут сразу после dwNumEntries, выравнивание строк — 4 байта.
+        // Rows follow dwNumEntries directly; rows are 4-byte aligned.
         let first = base.add(4);
         (0..n)
             .map(|i| std::ptr::read_unaligned(first.add(i * std::mem::size_of::<T>()).cast::<T>()))
@@ -63,7 +63,7 @@ unsafe fn rows<T: Copy>(buf: &[u64]) -> Vec<T> {
     }
 }
 
-/// Все соединения системы. Дёшево (около 1 мс), вызывается только когда открыта вкладка «Сеть».
+/// All system connections. Cheap (about 1 ms), called only while the "Network" tab is open.
 pub fn connections() -> Vec<Conn> {
     let mut out = Vec::new();
     unsafe {
@@ -139,7 +139,7 @@ pub fn tcp_state_name(s: u32) -> &'static str {
     }
 }
 
-/// Адрес, для которого нет смысла спрашивать DNS, и его описание.
+/// An address not worth a DNS lookup, and its description.
 pub fn special_address(ip: &IpAddr) -> Option<&'static str> {
     if ip.is_unspecified() {
         return Some("all addresses");
@@ -156,7 +156,7 @@ pub fn special_address(ip: &IpAddr) -> Option<&'static str> {
     }
 }
 
-// ───────────────────────────── Обратный DNS ─────────────────────────────
+// ───────────────────────────── Reverse DNS ─────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lookup {
@@ -165,8 +165,8 @@ pub enum Lookup {
     NotFound,
 }
 
-/// Обратный DNS в фоне: несколько потоков (запрос к неотвечающему серверу может висеть секунды),
-/// результат кэшируется на всё время работы.
+/// Reverse DNS in the background: several threads (a query to an unresponsive server can hang for seconds),
+/// results are cached for the whole run.
 pub struct Resolver {
     tx: Sender<IpAddr>,
     cache: Arc<Mutex<HashMap<IpAddr, Lookup>>>,
@@ -267,9 +267,9 @@ fn reverse(ip: IpAddr) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-// ───────────────────────────── Трафик (ETW) ─────────────────────────────
+// ───────────────────────────── Traffic (ETW) ─────────────────────────────
 
-/// Накопленный трафик по PID с момента запуска наблюдения: (отправлено, принято), байты.
+/// Traffic accumulated per PID since monitoring started: (sent, received), bytes.
 type Totals = HashMap<u32, (u64, u64)>;
 
 fn totals() -> &'static Mutex<Totals> {
@@ -277,8 +277,8 @@ fn totals() -> &'static Mutex<Totals> {
     T.get_or_init(Default::default)
 }
 
-/// Сессия ETW с провайдером Microsoft-Windows-Kernel-Network. Нужны права администратора.
-/// Пока объект жив — идёт подсчёт; при удалении сессия останавливается.
+/// ETW session with the Microsoft-Windows-Kernel-Network provider. Requires administrator rights.
+/// Counting runs while the object is alive; dropping it stops the session.
 pub struct Traffic {
     handle: u64,
     props: Vec<u64>,
@@ -289,7 +289,7 @@ const KERNEL_NETWORK: windows::core::GUID = windows::core::GUID::from_u128(0x7dd
 
 unsafe extern "system" fn on_event(rec: *mut windows::Win32::System::Diagnostics::Etw::EVENT_RECORD) {
     let r = unsafe { &*rec };
-    // 10/26 TCP отправка, 11/27 TCP приём, 42/58 UDP отправка, 43/59 UDP приём (IPv4/IPv6).
+    // 10/26 TCP send, 11/27 TCP receive, 42/58 UDP send, 43/59 UDP receive (IPv4/IPv6).
     let send = match r.EventHeader.EventDescriptor.Id {
         10 | 26 | 42 | 58 => true,
         11 | 27 | 43 | 59 => false,
@@ -298,7 +298,7 @@ unsafe extern "system" fn on_event(rec: *mut windows::Win32::System::Diagnostics
     if r.UserDataLength < 8 || r.UserData.is_null() {
         return;
     }
-    // Данные события начинаются с полей PID (u32) и size (u32).
+    // Event data starts with the PID (u32) and size (u32) fields.
     let (pid, size) = unsafe {
         let p = r.UserData.cast::<u8>();
         (
@@ -344,7 +344,7 @@ impl Traffic {
 
         let name = crate::util::wide(SESSION);
         unsafe {
-            // Сессия могла остаться от прошлого запуска, если Radon закрыли аварийно.
+            // The session may be left over from a previous run if Radon crashed.
             let mut old = Self::properties();
             let _ = ControlTraceW(
                 CONTROLTRACE_HANDLE { Value: 0 },
@@ -404,7 +404,7 @@ impl Traffic {
         }
     }
 
-    /// Накопленные байты по PID (отправлено, принято).
+    /// Accumulated bytes per PID (sent, received).
     pub fn totals(&self) -> Totals {
         totals().lock().map(|t| t.clone()).unwrap_or_default()
     }
@@ -424,7 +424,7 @@ impl Drop for Traffic {
     }
 }
 
-/// Процессы, у которых есть хотя бы одно соединение (для фильтров в будущем).
+/// Processes that have at least one connection (for future filters).
 pub fn pids_with_connections(conns: &[Conn]) -> HashSet<u32> {
     conns.iter().map(|c| c.pid).collect()
 }

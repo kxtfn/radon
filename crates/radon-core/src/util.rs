@@ -1,25 +1,25 @@
-//! Мелкие помощники для Win32: строки UTF-16, дескрипторы, время.
+//! Small Win32 helpers: UTF-16 strings, handles, time.
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, SYSTEMTIME};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_ACCESS_RIGHTS};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::core::PCWSTR;
 
-/// Строка Rust → UTF-16 с завершающим нулём.
+/// Rust string → UTF-16 with a terminating null.
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// UTF-16 буфер (до первого нуля) → String.
+/// UTF-16 buffer (up to the first null) → String.
 pub fn from_wide(buf: &[u16]) -> String {
     let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..n])
 }
 
-/// Строка из нуль-терминированного указателя UTF-16.
+/// String from a null-terminated UTF-16 pointer.
 ///
 /// # Safety
-/// `p` должен быть null или указывать на нуль-терминированную строку.
+/// `p` must be null or point to a null-terminated string.
 pub unsafe fn from_pcwstr(p: PCWSTR) -> String {
     if p.is_null() {
         return String::new();
@@ -27,7 +27,7 @@ pub unsafe fn from_pcwstr(p: PCWSTR) -> String {
     unsafe { String::from_utf16_lossy(p.as_wide()) }
 }
 
-/// Дескриптор, который закрывается сам.
+/// A handle that closes itself.
 pub struct Handle(pub HANDLE);
 
 impl Drop for Handle {
@@ -44,7 +44,7 @@ pub fn open_process(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> windows::core::R
     unsafe { OpenProcess(access, false, pid).map(Handle) }
 }
 
-/// FILETIME (100-нс интервалы с 1601 года) → локальное время.
+/// FILETIME (100 ns units since 1601) → local time.
 pub fn filetime_to_local(ft: i64) -> Option<SYSTEMTIME> {
     if ft <= 0 {
         return None;
@@ -73,7 +73,7 @@ pub fn format_local_time(ft: i64) -> String {
     }
 }
 
-/// Текущее время в формате FILETIME.
+/// Current time as FILETIME.
 pub fn now_filetime() -> i64 {
     use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
     let ft = unsafe { GetSystemTimeAsFileTime() };
@@ -84,7 +84,7 @@ pub fn ft_to_u64(ft: &FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }
 
-/// Текст ошибки Windows без хвостового перевода строки.
+/// Windows error text without the trailing newline.
 pub fn err_text(e: &windows::core::Error) -> String {
     let m = e.message();
     let m = m.trim();

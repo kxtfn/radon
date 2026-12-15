@@ -1,6 +1,6 @@
-//! Сведения о процессе, которые не меняются за время его жизни:
-//! путь, пользователь, разрядность, повышение, издатель.
-//! Запрашиваются один раз при появлении процесса и кэшируются.
+//! Process info that does not change during its lifetime:
+//! path, user, bitness, elevation, publisher.
+//! Queried once when the process appears, then cached.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -24,15 +24,15 @@ use crate::util::{Handle, from_wide, open_process};
 #[derive(Clone, Debug, Default)]
 pub struct StaticInfo {
     pub path: Option<String>,
-    /// Короткое имя учётной записи («evil», «СИСТЕМА»)
+    /// Short account name ("evil", "SYSTEM")
     pub user: Option<String>,
-    /// Полное имя («DESKTOP-1\evil»)
+    /// Full name ("DESKTOP-1\evil")
     pub user_full: Option<String>,
     pub is_32bit: Option<bool>,
     pub elevated: Option<bool>,
     pub integrity: Option<&'static str>,
     pub version: Option<Arc<VersionInfo>>,
-    /// Удалось ли вообще открыть процесс
+    /// Whether the process could be opened at all
     pub access: bool,
 }
 
@@ -90,11 +90,11 @@ fn is_wow64(h: HANDLE) -> Option<bool> {
     unsafe {
         IsWow64Process2(h, &mut process_machine, None).ok()?;
     }
-    // IMAGE_FILE_MACHINE_UNKNOWN = процесс не под WOW64, т.е. родной 64-битный.
+    // IMAGE_FILE_MACHINE_UNKNOWN = the process is not under WOW64, i.e. native 64-bit.
     Some(process_machine.0 != 0)
 }
 
-/// Возвращает буфер с результатом GetTokenInformation.
+/// Returns a buffer with the GetTokenInformation result.
 unsafe fn token_info(tok: HANDLE, class: windows::Win32::Security::TOKEN_INFORMATION_CLASS) -> Option<Vec<u64>> {
     let mut needed = 0u32;
     unsafe {
@@ -145,7 +145,7 @@ fn sid_cache() -> &'static SidCache {
     C.get_or_init(Default::default)
 }
 
-/// SID → (короткое имя, ДОМЕН\имя). С кэшем: LookupAccountSid бывает медленным.
+/// SID → (short name, DOMAIN\name). Cached: LookupAccountSid can be slow.
 pub fn sid_name(sid: PSID) -> Option<(String, String)> {
     let key = unsafe {
         let mut s = PWSTR::null();
@@ -185,7 +185,7 @@ pub fn sid_name(sid: PSID) -> Option<(String, String)> {
     Some(v)
 }
 
-/// Локализованное имя учётной записи LocalSystem («СИСТЕМА» в русской Windows).
+/// Localized name of the LocalSystem account ("СИСТЕМА" on Russian Windows).
 pub fn system_account_name() -> String {
     static N: OnceLock<String> = OnceLock::new();
     N.get_or_init(|| {
@@ -204,7 +204,7 @@ pub fn system_account_name() -> String {
     .clone()
 }
 
-/// Запущен ли сам Radon с правами администратора.
+/// Whether Radon itself is running as administrator.
 pub fn current_process_elevated() -> bool {
     use windows::Win32::System::Threading::GetCurrentProcess;
     unsafe {

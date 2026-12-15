@@ -1,5 +1,5 @@
-//! Значки интерфейса из макета: линии 1,5 px в сетке 16×16, рисуются векторно.
-//! Ни картинок, ни шрифтов значков — ничего не грузится с диска.
+//! UI icons from the mockup: 1.5 px lines on a 16×16 grid, drawn as vectors.
+//! No images or icon fonts: nothing is loaded from disk.
 
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
@@ -23,7 +23,7 @@ pub enum Glyph {
     SortUp,
 }
 
-/// Рисует значок в квадрате `rect` (масштаб от сетки 16×16).
+/// Draws an icon in the `rect` square (scaled from the 16×16 grid).
 pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
     let s = rect.width() / 16.0;
     let o = rect.min;
@@ -63,7 +63,7 @@ pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
             line(&[(7.5, 12.5), (14.5, 12.5)], 1.5);
         }
         Glyph::Services | Glyph::Gear => {
-            // Зубцы: 8 коротких толстых дуг по окружности r=5.
+            // Teeth: 8 short thick arcs around a circle of r=5.
             for k in 0..8 {
                 let c = k as f32 * 45.0;
                 arc(8.0, 8.0, 5.0, c - 11.25, c + 11.25, 2.6);
@@ -72,7 +72,7 @@ pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
             arc(8.0, 8.0, 1.5, 0.0, 360.0, 1.5);
         }
         Glyph::Startup => {
-            // Спидометр: дуга сверху, стрелка и ось.
+            // Speedometer: an arc on top, a needle and a pivot.
             arc(8.0, 9.385, 6.0, 154.0, 386.0, 1.5);
             line(&[(8.0, 9.6), (10.8, 5.2)], 1.5);
             p.circle_filled(at(8.0, 9.8), 1.1 * s, color);
@@ -149,14 +149,14 @@ pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
     }
 }
 
-/// Значок как виджет: занимает `size`×`size`.
+/// An icon as a widget: takes `size`×`size`.
 pub fn show(ui: &mut egui::Ui, g: Glyph, size: f32, color: Color32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
     paint(ui.painter(), rect, g, color);
     resp
 }
 
-/// Логотип «Ячейка» в квадрате `rect`: рамка и «Rn» цветом `fg`, номер 86 — `accent`.
+/// The "Cell" logo in the `rect` square: frame and "Rn" in `fg`, the number 86 in `accent`.
 pub fn logo(p: &Painter, rect: Rect, fg: Color32, accent: Color32) {
     use crate::logo::{Only, Prim, Role};
     let px = rect.width() * p.ctx().pixels_per_point();

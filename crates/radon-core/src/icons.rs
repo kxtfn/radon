@@ -1,4 +1,4 @@
-//! Иконки файлов: HICON → RGBA. Извлекаются в фоне и только для видимых строк.
+//! File icons: HICON → RGBA. Extracted in the background and only for visible rows.
 
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits,
@@ -14,12 +14,12 @@ use crate::util::wide;
 pub struct IconRgba {
     pub width: u32,
     pub height: u32,
-    /// RGBA, не premultiplied
+    /// RGBA, not premultiplied
     pub rgba: Vec<u8>,
 }
 
-/// Иконка exe/dll нужного размера (в пикселях). Если у файла нет своей иконки —
-/// стандартная иконка программы Windows.
+/// Icon of an exe/dll at the given size (in pixels). If the file has no icon of its own,
+/// the standard Windows application icon.
 pub fn file_icon(path: &str, size: u32) -> Option<IconRgba> {
     let mut name = [0u16; 260];
     let w = wide(path);
@@ -39,7 +39,7 @@ pub fn file_icon(path: &str, size: u32) -> Option<IconRgba> {
     r.or_else(default_exe_icon)
 }
 
-/// Стандартная иконка «программа» (для процессов без пути или без своей иконки).
+/// The standard "application" icon (for processes without a path or an icon of their own).
 pub fn default_exe_icon() -> Option<IconRgba> {
     let ext = wide(".exe");
     let mut fi = SHFILEINFOW::default();
@@ -74,12 +74,12 @@ unsafe fn hicon_to_rgba(icon: HICON) -> Option<IconRgba> {
             for p in px.as_chunks_mut::<4>().0 {
                 p.swap(0, 2);
             }
-            // Старые иконки без альфа-канала: прозрачность берём из маски.
+            // Old icons without an alpha channel: take transparency from the mask.
             if px.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
                 if let Some((mw, _, m)) = mask {
                     if mw == w {
                         for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                            // В маске белый = прозрачный.
+                            // In the mask, white = transparent.
                             p[3] = if m.get(i * 4).copied().unwrap_or(255) == 0 {
                                 255
                             } else {
@@ -109,7 +109,7 @@ unsafe fn hicon_to_rgba(icon: HICON) -> Option<IconRgba> {
     }
 }
 
-/// Читает битмап как 32-битный top-down BGRA.
+/// Reads a bitmap as 32-bit top-down BGRA.
 unsafe fn read_bitmap(dc: windows::Win32::Graphics::Gdi::HDC, bmp: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
     if bmp.is_invalid() {
         return None;
@@ -122,7 +122,7 @@ unsafe fn read_bitmap(dc: windows::Win32::Graphics::Gdi::HDC, bmp: HBITMAP) -> O
             },
             ..Default::default()
         };
-        // Первый вызов заполняет размеры.
+        // The first call fills in the dimensions.
         if GetDIBits(dc, bmp, 0, 0, None, &mut bi, DIB_RGB_COLORS) == 0 {
             return None;
         }

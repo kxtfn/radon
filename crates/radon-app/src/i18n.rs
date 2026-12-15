@@ -1,8 +1,8 @@
-//! Язык интерфейса. По умолчанию английский, русский включается в настройках.
+//! UI language. English by default; Russian is turned on in the settings.
 //!
-//! Каждая надпись в коде записана парой: `l("English", "Русский")`; строки с подстановками —
-//! макросом `lf!("{} of {}", "{} из {}", a, b)`. Ядро (radon-core) пишет свои строки
-//! по-английски, а [`core`] переводит их на русский.
+//! Every label in the code is written as a pair: `l("English", "Русский")`; strings with arguments
+//! use the macro `lf!("{} of {}", "{} из {}", a, b)`. The core (radon-core) writes its strings
+//! in English, and [`core`] translates them to Russian.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -25,12 +25,12 @@ pub fn is_ru() -> bool {
     RUSSIAN.load(Ordering::Relaxed)
 }
 
-/// Надпись на текущем языке.
+/// Label in the current language.
 pub fn l(en: &'static str, ru: &'static str) -> &'static str {
     if is_ru() { ru } else { en }
 }
 
-/// `format!` на текущем языке: оба шаблона с одинаковыми аргументами.
+/// `format!` in the current language: both templates take the same arguments.
 #[macro_export]
 macro_rules! lf {
     ($en:literal, $ru:literal $(, $arg:expr)* $(,)?) => {
@@ -38,7 +38,7 @@ macro_rules! lf {
     };
 }
 
-/// Строки ядра (английские) на текущем языке.
+/// Core strings (English) in the current language.
 pub fn core(s: &str) -> String {
     if !is_ru() {
         return s.to_string();

@@ -1,5 +1,5 @@
-//! Подробности о выбранном процессе. Собираются только по запросу,
-//! в отдельном потоке, чтобы не тормозить интерфейс.
+//! Details of the selected process. Collected only on request,
+//! on a separate thread so the UI does not stall.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -49,8 +49,8 @@ pub struct DetailsRequest {
     pub path: Option<String>,
 }
 
-/// Фоновый поток подробностей. Если запросы приходят быстрее, чем обрабатываются,
-/// выполняется только последний (пользователь листает список стрелками).
+/// Background details thread. If requests arrive faster than they are handled,
+/// only the latest one runs (the user is scrolling the list with the arrow keys).
 pub struct DetailsWorker {
     tx: Sender<DetailsRequest>,
     pub rx: Receiver<ProcDetails>,
@@ -132,8 +132,8 @@ struct UnicodeString {
     buffer: usize,
 }
 
-/// Командная строка через ProcessCommandLineInformation (Windows 8.1+).
-/// Достаточно права PROCESS_QUERY_LIMITED_INFORMATION.
+/// Command line via ProcessCommandLineInformation (Windows 8.1+).
+/// PROCESS_QUERY_LIMITED_INFORMATION access is enough.
 fn command_line(h: &Handle) -> Result<String, String> {
     let mut buf = vec![0u64; 512];
     for _ in 0..3 {
@@ -164,7 +164,7 @@ fn command_line(h: &Handle) -> Result<String, String> {
     Err("command line is too long".into())
 }
 
-/// Рабочая папка: читается из PEB → RTL_USER_PROCESS_PARAMETERS.CurrentDirectory.
+/// Working directory: read from PEB → RTL_USER_PROCESS_PARAMETERS.CurrentDirectory.
 fn current_dir(h: &Handle) -> Result<String, String> {
     unsafe {
         let mut pbi = PROCESS_BASIC_INFORMATION::default();

@@ -1,5 +1,5 @@
-//! Кэш иконок программ. Иконки извлекаются в фоновом потоке и только для тех строк,
-//! которые реально видны на экране; каждый файл и размер — один раз за работу программы.
+//! Program icon cache. Icons are extracted on a background thread and only for rows
+//! actually visible on screen; each file and size once per run.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -8,9 +8,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use radon_core::icons::{self, IconRgba};
 
-/// Логический размер иконки в строке таблицы.
+/// Logical icon size in a table row.
 pub const ICON: f32 = 16.0;
-/// Логический размер иконки в заголовке панели подробностей.
+/// Logical icon size in the details panel header.
 pub const LARGE: f32 = 24.0;
 
 enum Slot {
@@ -19,7 +19,7 @@ enum Slot {
     Missing,
 }
 
-/// Запрос к потоку: ключ кэша, путь (None — стандартная иконка), размер в пикселях.
+/// Request to the thread: cache key, path (None for the standard icon), size in pixels.
 type Request = (String, Option<String>, u32);
 
 pub struct Icons {
@@ -62,7 +62,7 @@ impl Icons {
         }
     }
 
-    /// Забрать готовые иконки и превратить их в текстуры. Вызывается раз в кадр.
+    /// Collects finished icons and turns them into textures. Called once per frame.
     pub fn poll(&mut self, ctx: &egui::Context) {
         self.ppp = ctx.pixels_per_point();
         for (key, icon) in self.rx.try_iter() {
@@ -75,10 +75,10 @@ impl Icons {
     }
 
     fn texture(&mut self, path: Option<&str>, size: f32) -> Option<TextureId> {
-        // Под масштаб экрана: при 125 % иконка 16 pt = 20 px, чтобы не было мыла.
+        // Match the display scale: at 125 % a 16 pt icon is 20 px, so it is not blurry.
         let px = (size * self.ppp).round().clamp(16.0, 256.0) as u32;
-        // Ключ кэша — путь в нижнем регистре и размер; путь в нижнем регистре уходит и в поток
-        // (файловая система Windows регистр не различает), чтобы ответ лёг под тот же ключ.
+        // The cache key is the lowercased path and the size; the lowercased path is also sent to the thread
+        // (the Windows file system is case-insensitive), so the reply lands under the same key.
         let lower = path.map(str::to_lowercase);
         let key = format!("{px}|{}", lower.as_deref().unwrap_or("<default>"));
         match self.map.get(&key) {
@@ -89,14 +89,14 @@ impl Icons {
                 let _ = self.tx.send((key, lower, px));
             }
         }
-        // Пока грузится или если своей иконки нет — стандартная иконка программы.
+        // While loading, or if the file has no icon of its own: the standard application icon.
         if path.is_some() {
             return self.texture(None, size);
         }
         None
     }
 
-    /// Иконка размером `size`×`size` (или пустое место того же размера).
+    /// Icon of `size`×`size` (or empty space of the same size).
     pub fn show_sized(&mut self, ui: &mut egui::Ui, path: Option<&str>, size: f32) {
         match self.texture(path, size) {
             Some(id) => {

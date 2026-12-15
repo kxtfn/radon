@@ -1,4 +1,4 @@
-//! Сведения о файле: VERSIONINFO (описание, компания, версия) и цифровая подпись.
+//! File info: VERSIONINFO (description, company, version) and digital signature.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -39,7 +39,7 @@ fn ver_cache() -> &'static VerCache {
     C.get_or_init(Default::default)
 }
 
-/// VERSIONINFO с кэшем по пути (ключ без учёта регистра).
+/// VERSIONINFO cached by path (case-insensitive key).
 pub fn version_info_cached(path: &str) -> Option<Arc<VersionInfo>> {
     let key = path.to_lowercase();
     if let Some(v) = ver_cache().lock().unwrap().get(&key) {
@@ -60,7 +60,7 @@ pub fn version_info(path: &str) -> Option<VersionInfo> {
         let mut buf = vec![0u8; size as usize];
         GetFileVersionInfoW(PCWSTR(wpath.as_ptr()), None, size, buf.as_mut_ptr().cast()).ok()?;
 
-        // Список пар (язык, кодовая страница).
+        // List of (language, code page) pairs.
         let mut ptr = std::ptr::null_mut();
         let mut len = 0u32;
         let mut langs: Vec<(u16, u16)> = Vec::new();
@@ -79,7 +79,7 @@ pub fn version_info(path: &str) -> Option<VersionInfo> {
                 langs.push((pairs[i * 2], pairs[i * 2 + 1]));
             }
         }
-        // Запасные варианты, если таблица переводов пустая или неверная.
+        // Fallbacks in case the translation table is empty or wrong.
         langs.extend([(0x0419, 0x04B0), (0x0409, 0x04B0), (0x0409, 0x04E4), (0x0000, 0x04B0)]);
 
         let query = |field: &str| -> Option<String> {
@@ -112,17 +112,17 @@ pub fn version_info(path: &str) -> Option<VersionInfo> {
     }
 }
 
-// ───────────────────────────── Подпись ─────────────────────────────
+// ───────────────────────────── Signature ─────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SigStatus {
-    /// Подпись действительна
+    /// The signature is valid
     Valid,
-    /// Файл не подписан (ни встроенной подписью, ни каталогом)
+    /// The file is not signed (neither embedded nor by catalog)
     Unsigned,
-    /// Подпись есть, но не прошла проверку (код ошибки и текст)
+    /// There is a signature, but it failed verification (error code and text)
     Invalid(String),
-    /// Файл не удалось открыть
+    /// The file could not be opened
     NoAccess,
 }
 
@@ -130,7 +130,7 @@ pub enum SigStatus {
 pub struct SigInfo {
     pub status: SigStatus,
     pub signer: Option<String>,
-    /// true — подпись через каталог Windows (.cat), как у большинства системных файлов
+    /// true: signed via a Windows catalog (.cat), like most system files
     pub catalog: bool,
 }
 
@@ -146,7 +146,7 @@ fn sig_cache() -> &'static SigCache {
     C.get_or_init(Default::default)
 }
 
-/// Проверка подписи с кэшем по пути. Только локальная проверка: без обращения в сеть.
+/// Signature check cached by path. Local check only: no network access.
 pub fn signature_cached(path: &str) -> SigInfo {
     let key = path.to_lowercase();
     if let Some(v) = sig_cache().lock().unwrap().get(&key) {
@@ -179,7 +179,7 @@ pub fn signature(path: &str) -> SigInfo {
     };
     let file = Handle(file);
 
-    // 1. Встроенная подпись (Authenticode в самом файле).
+    // 1. Embedded signature (Authenticode in the file itself).
     let mut fi = WINTRUST_FILE_INFO {
         cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
         pcwszFilePath: PCWSTR(wpath.as_ptr()),
@@ -196,7 +196,7 @@ pub fn signature(path: &str) -> SigInfo {
         };
     }
 
-    // 2. Подпись через каталог (.cat) — так подписаны почти все файлы Windows.
+    // 2. Catalog signature (.cat): almost all Windows files are signed this way.
     match unsafe { verify_catalog(&wpath, file.0) } {
         Some((code, signer)) => SigInfo {
             status: status_from(code),
@@ -238,7 +238,7 @@ fn trust_data(
     }
 }
 
-/// WinVerifyTrust + имя подписавшего. Всегда закрывает состояние.
+/// WinVerifyTrust + signer name. Always closes the state.
 unsafe fn verify(data: &mut WINTRUST_DATA) -> (i32, Option<String>) {
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     let code = unsafe {
@@ -279,7 +279,7 @@ unsafe fn verify(data: &mut WINTRUST_DATA) -> (i32, Option<String>) {
 }
 
 unsafe fn verify_catalog(wpath: &[u16], file: HANDLE) -> Option<(i32, Option<String>)> {
-    // SHA-256 — современные каталоги; SHA-1 (None) — старые.
+    // SHA-256 for modern catalogs; SHA-1 (None) for old ones.
     for alg in [Some(w!("SHA256")), None] {
         if let Some(r) = unsafe { verify_catalog_with(wpath, file, alg) } {
             return Some(r);

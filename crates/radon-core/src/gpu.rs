@@ -1,10 +1,10 @@
-//! Нагрузка видеокарты по процессам — счётчики `\GPU Engine(*)\Utilization Percentage`,
-//! как в стандартном диспетчере задач. Подходит для любой видеокарты (Intel, NVIDIA, AMD).
+//! Per-process GPU usage from the `\GPU Engine(*)\Utilization Percentage` counters,
+//! as in the standard Task Manager. Works with any GPU (Intel, NVIDIA, AMD).
 //!
-//! Экземпляр счётчика называется так:
+//! A counter instance is named like this:
 //! `pid_1234_luid_0x00000000_0x0000D1B5_phys_0_eng_3_engtype_3D`.
-//! Нагрузка процесса = максимум по движкам; общая нагрузка = максимум по движкам
-//! от суммы всех процессов на этом движке.
+//! Process usage = maximum across engines; total usage = maximum across engines
+//! of the sum over all processes on that engine.
 
 use std::collections::HashMap;
 
@@ -28,7 +28,7 @@ pub struct GpuSample {
     pub total: f32,
 }
 
-// Дескрипторы PDH можно использовать из того потока, где они созданы; объект живёт в потоке сбора.
+// PDH handles may be used only from the thread that created them; the object lives on the collector thread.
 unsafe impl Send for GpuCounters {}
 
 impl GpuCounters {
@@ -43,7 +43,7 @@ impl GpuCounters {
                 let _ = PdhCloseQuery(query);
                 return None;
             }
-            // Первый замер — точка отсчёта: значения появятся со второго.
+            // The first sample is the baseline: values appear from the second one.
             let _ = PdhCollectQueryData(query);
             Some(Self {
                 query,

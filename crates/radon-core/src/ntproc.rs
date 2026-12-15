@@ -1,7 +1,7 @@
-//! Список процессов одним вызовом `NtQuerySystemInformation(SystemProcessInformation)`.
+//! Process list in a single `NtQuerySystemInformation(SystemProcessInformation)` call.
 //!
-//! Структуры описаны вручную по phnt (Process Hacker): официальная версия в
-//! Windows SDK прячет нужные поля (время запуска, родитель, ввод-вывод) в Reserved.
+//! The structures are written by hand from phnt (Process Hacker): the official version in
+//! the Windows SDK hides the needed fields (start time, parent, I/O) in Reserved.
 
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
 
@@ -15,7 +15,7 @@ struct UnicodeString {
     buffer: *const u16,
 }
 
-/// SYSTEM_PROCESS_INFORMATION для x64, 256 байт.
+/// SYSTEM_PROCESS_INFORMATION for x64, 256 bytes.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SpiRaw {
@@ -55,7 +55,7 @@ struct SpiRaw {
     other_transfer_count: i64,
 }
 
-/// SYSTEM_THREAD_INFORMATION для x64, 80 байт.
+/// SYSTEM_THREAD_INFORMATION for x64, 80 bytes.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ThreadRaw {
@@ -78,14 +78,14 @@ const _: () = assert!(std::mem::size_of::<ThreadRaw>() == 80);
 const THREAD_STATE_WAITING: u32 = 5;
 const WAIT_REASON_SUSPENDED: u32 = 5;
 
-/// Сырые данные одного процесса за один снимок.
+/// Raw data of one process in one snapshot.
 #[derive(Clone, Debug)]
 pub struct RawProc {
     pub pid: u32,
     pub ppid: u32,
     pub name: String,
     pub create_time: i64,
-    /// user + kernel, в 100-нс интервалах
+    /// user + kernel, in 100 ns units
     pub cpu_time: u64,
     pub private_ws: u64,
     pub ws: u64,
@@ -105,7 +105,7 @@ pub struct RawProc {
     pub suspended: bool,
 }
 
-/// Переиспользуемый буфер, чтобы не выделять память на каждом тике.
+/// Reused buffer, so memory is not allocated on every tick.
 #[derive(Default)]
 pub struct ProcQuery {
     buf: Vec<u64>,
@@ -157,7 +157,7 @@ unsafe fn parse(base: *const u8, len: usize) -> Vec<RawProc> {
             String::from_utf16_lossy(s)
         };
 
-        // «Приостановлен» = все потоки ждут по причине Suspended.
+        // "Suspended" = all threads are waiting with reason Suspended.
         let mut suspended = p.number_of_threads > 0 && pid > 4;
         if suspended {
             let threads = unsafe { base.add(off + std::mem::size_of::<SpiRaw>()) };

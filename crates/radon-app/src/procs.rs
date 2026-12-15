@@ -1,4 +1,4 @@
-//! Раздел «Процессы»: таблица (список или дерево), сортировка, поиск, контекстное меню.
+//! The "Processes" section: the table (list or tree), sorting, search, context menu.
 
 use crate::i18n::l;
 use std::cmp::Ordering;
@@ -112,7 +112,7 @@ impl Col {
 
     pub fn width(self) -> f32 {
         match self {
-            // Ширины без полей ячейки (по 8 px с каждой стороны): в макете 88 / 98 / 98 / 118 / 106 с полями.
+            // Widths without cell padding (8 px on each side): the mockup has 88 / 98 / 98 / 118 / 106 with padding.
             Col::Name => 200.0,
             Col::Status => 72.0,
             Col::Cpu | Col::Gpu => 82.0,
@@ -145,7 +145,7 @@ impl Col {
         )
     }
 
-    /// Новый столбец сортировки: числа — по убыванию, текст — по возрастанию.
+    /// New sort column: numbers sort descending, text ascending.
     pub fn default_desc(self) -> bool {
         matches!(
             self,
@@ -159,11 +159,11 @@ struct Row {
     idx: usize,
     depth: u16,
     has_children: bool,
-    /// Свёрнутый узел дерева: числа в строке — сумма по всей ветке.
+    /// Collapsed tree node: the numbers in the row are totals for the whole branch.
     total: Option<Totals>,
 }
 
-/// Сумма нагрузки по ветке дерева (процесс + все потомки).
+/// Load totals for a tree branch (the process + all descendants).
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Totals {
     cpu: f32,
@@ -201,7 +201,7 @@ impl Totals {
         self.handles += o.handles;
     }
 
-    /// Сравнение по числовому столбцу; None — столбец не числовой.
+    /// Comparison by a numeric column; None if the column is not numeric.
     fn cmp(&self, o: &Totals, c: Col) -> Option<Ordering> {
         Some(match c {
             Col::Cpu => self.cpu.total_cmp(&o.cpu),
@@ -232,13 +232,13 @@ pub struct ProcView {
     key: Option<ViewKey>,
     pub collapsed: HashSet<Key>,
     collapsed_ver: u64,
-    /// Перетаскиваемый заголовок столбца
+    /// Column header being dragged
     drag: Option<Col>,
-    /// Прямоугольники заголовков прошлого кадра — для расчёта места вставки
+    /// Header rectangles from the previous frame, to compute the insertion point
     header_rects: Vec<(Col, egui::Rect)>,
 }
 
-/// Что пользователь сделал в таблице за кадр.
+/// What the user did in the table during the frame.
 pub enum Act {
     Select(Key),
     Kill(Key),
@@ -253,9 +253,9 @@ pub enum Act {
     SortBy(Col),
     ToggleColumn(Col),
     ToggleNode(Key),
-    /// Переставить столбец на позицию (индекс в списке до перестановки)
+    /// Move a column to a position (index in the list before the move)
     MoveColumn(Col, usize),
-    /// Пользователь изменил ширину столбца
+    /// The user changed a column width
     ColumnWidth(Col, f32),
 }
 
@@ -267,7 +267,7 @@ impl ProcView {
         self.collapsed_ver += 1;
     }
 
-    /// Пересчитывает порядок строк только когда что-то поменялось.
+    /// Recomputes the row order only when something changed.
     fn rebuild(&mut self, snap: &Snapshot, s: &crate::settings::Settings, search: &str) {
         let key = ViewKey {
             seq: snap.seq,
@@ -306,7 +306,7 @@ impl ProcView {
                     None => roots.push(i),
                 }
             }
-            // Суммы по веткам: обход в глубину, затем снизу вверх добавляем детей к родителю.
+            // Branch totals: depth-first traversal, then add children to their parent bottom-up.
             let mut totals: Vec<Totals> = snap.procs.iter().map(Totals::own).collect();
             let mut order = Vec::with_capacity(snap.procs.len());
             let mut walk: Vec<usize> = roots.clone();
@@ -324,8 +324,8 @@ impl ProcView {
                     }
                 }
             }
-            // В дереве числовые столбцы сортируются по сумме ветки: «тяжёлое» дерево с лёгким
-            // родителем (explorer → Telegram) поднимается наверх.
+            // In the tree, numeric columns sort by branch total: a "heavy" tree with a light
+            // parent (explorer → Telegram) rises to the top.
             let tree_cmp = |a: &usize, b: &usize| {
                 let o = totals[*a]
                     .cmp(&totals[*b], s.sort)
@@ -365,7 +365,7 @@ impl ProcView {
         self.rows.get(row).map(|r| snap.procs[r.idx].key())
     }
 
-    /// Прямоугольник заголовка столбца (по имени варианта, для отладочного режима).
+    /// Column header rectangle (by variant name, for debug mode).
     pub fn header_rect(&self, name: &str) -> Option<egui::Rect> {
         self.header_rects
             .iter()
@@ -392,15 +392,15 @@ impl ProcView {
         self.rebuild(snap, s, search);
         let cols: Vec<Col> = s.columns.clone();
         let tree = s.tree && search.trim().is_empty();
-        // Состояние ширин egui хранит по номеру столбца, поэтому id таблицы зависит от порядка:
-        // после перестановки ширины берутся из настроек, а не «съезжают» на соседей.
+        // egui stores width state by column index, so the table id depends on the order:
+        // after a move the widths come from the settings instead of "sliding" to the neighbours.
         let mut tb = TableBuilder::new(ui)
             .id_salt(("procs", &cols))
             .striped(false)
             .resizable(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
-        // Имя тянется на всё свободное место (как в макете), остальные столбцы — своей ширины.
+        // Name stretches over all free space (as in the mockup), other columns keep their own width.
         for c in &cols {
             let w = s.widths.get(c).copied().unwrap_or_else(|| c.width());
             tb = tb.column(if *c == Col::Name {
@@ -409,8 +409,8 @@ impl ProcView {
                 Column::initial(w).at_least(40.0).clip(true)
             });
         }
-        // Пустой столбец справа забирает свободное место (как в Проводнике),
-        // поэтому все настоящие столбцы, включая «Имя», меняют ширину перетаскиванием.
+        // An empty column on the right takes the free space (as in Explorer),
+        // so every real column, including "Name", can be resized by dragging.
         tb = tb.column(Column::remainder().resizable(false));
         if let Some(r) = scroll_to {
             tb = tb.scroll_to_row(r, None);
@@ -436,7 +436,7 @@ impl ProcView {
                         ui.painter()
                             .vline(outer.right() - 0.5, outer.y_range(), egui::Stroke::new(1.0, t.line));
                     }
-                    // Края оставляем свободными: там ручки изменения ширины.
+                    // Leave the edges free: the resize handles are there.
                     let hit = outer.shrink2(egui::vec2(6.0, 0.0));
                     let mut r = ui.interact(hit, ui.scope_id().with(("hdr", c)), Sense::click_and_drag());
                     let sorted = s.sort == c;
@@ -465,7 +465,7 @@ impl ProcView {
                     r.context_menu(|ui| columns_menu(ui, &cols, acts));
                 });
             }
-            // Пустой столбец-заполнитель.
+            // Empty filler column.
             h.col(|_| {});
         })
         .body(|body| {
@@ -501,10 +501,10 @@ impl ProcView {
             });
         });
 
-        // Ширины столбцов — в настройки.
+        // Column widths go to the settings.
         for (c, rect) in rects.iter() {
             {
-                // rect — внешний прямоугольник ячейки, а Column::initial ждёт ширину без полей (2×8 px).
+                // rect is the outer cell rectangle, while Column::initial expects the width without padding (2×8 px).
                 let w = rect.width() - 16.0;
                 let saved = s.widths.get(c).copied().unwrap_or_else(|| c.width());
                 if (saved - w).abs() > 0.5 {
@@ -513,7 +513,7 @@ impl ProcView {
             }
         }
 
-        // Пока тянем заголовок: «призрак» у курсора и линия места вставки.
+        // While a header is being dragged: a "ghost" at the cursor and an insertion line.
         if let Some(c) = self.drag {
             if let Some(pos) = ui.ctx().pointer_interact_pos() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -574,8 +574,8 @@ impl ProcView {
     }
 }
 
-/// Куда вставить столбец, если отпустить его в точке x: перед первым столбцом,
-/// чья середина правее x, или в конец.
+/// Where to insert a column dropped at x: before the first column
+/// whose middle is right of x, or at the end.
 fn drop_index(rects: &[(Col, egui::Rect)], x: f32) -> usize {
     rects.iter().position(|(_, r)| x < r.center().x).unwrap_or(rects.len())
 }
@@ -627,8 +627,8 @@ pub fn display_name(p: &Proc) -> &str {
     }
 }
 
-/// Лидеры столбцов: полоса нагрузки считается от самого большого значения в столбце
-/// (с нижней границей, чтобы фоновая мелочь не рисовала полные полосы).
+/// Column leaders: the load bar is scaled to the largest value in the column
+/// (with a lower bound, so background noise does not draw full bars).
 struct Leaders {
     cpu: f32,
     gpu: f32,
@@ -648,7 +648,7 @@ impl Leaders {
         };
         for p in &snap.procs {
             if p.raw.pid == 0 {
-                continue; // «Бездействие системы» — не нагрузка
+                continue; // "System Idle Process" is not load
             }
             l.cpu = l.cpu.max(p.cpu);
             l.gpu = l.gpu.max(p.gpu);
@@ -682,7 +682,7 @@ fn level(v: f32, high: f32, critical: f32, zero: f32) -> Level {
     }
 }
 
-/// Число справа и полоса нагрузки 2 px у нижнего края ячейки, растущая справа.
+/// A right-aligned number and a 2 px load bar at the bottom edge of the cell, growing from the right.
 fn number(ui: &mut egui::Ui, text: String, scale: Scale, lv: Level, sel: bool) {
     let t = theme::t(ui);
     let inner = ui.max_rect();
@@ -692,7 +692,7 @@ fn number(ui: &mut egui::Ui, text: String, scale: Scale, lv: Level, sel: bool) {
         Level::Critical => t.red,
         _ => t.text,
     };
-    // Шкала из восьми делений слева, число — справа, моноширинным шрифтом.
+    // An eight-tick gauge on the left, the number on the right in monospace.
     if inner.width() > Scale::WIDTH8 + 40.0 {
         scale.paint(ui.painter(), t, inner.left_center(), 10.0);
     }
@@ -703,7 +703,7 @@ fn number(ui: &mut egui::Ui, text: String, scale: Scale, lv: Level, sel: bool) {
     });
 }
 
-/// Подпись заголовка: 12 px, у отсортированного — треугольник.
+/// Header caption: 12 px, with a triangle on the sorted column.
 fn header_label(ui: &mut egui::Ui, inner: egui::Rect, c: Col, sort_desc: Option<bool>, color: egui::Color32) {
     let p = ui.painter();
     let galley = p.layout_no_wrap(
@@ -753,7 +753,7 @@ fn cell(
         });
     };
     let dash = "—";
-    // На выбранной строке весь текст — `seltext` поверх заливки `sel`.
+    // On the selected row all text is `seltext` over the `sel` fill.
     let fg = |c: egui::Color32| if sel { t.seltext } else { c };
     let name_color = fg(if p.raw.suspended { t.amber } else { t.text });
     match c {
@@ -811,7 +811,7 @@ fn cell(
         Col::Memory => {
             let b = r.total.map_or(p.raw.private_ws, |t| t.mem);
             let total = mem_total.max(1) as f32;
-            // Одно деление = 128 МБ.
+            // One tick = 128 MB.
             let filled = if b == 0 {
                 0
             } else {
@@ -839,7 +839,7 @@ fn cell(
         Col::Net => match r.total.map_or(p.net.map(|n| n.rate()), |t| t.net) {
             Some(b) => {
                 let v = b as f32;
-                // 50 и 200 Мбит/с
+                // 50 and 200 Mbps
                 number(
                     ui,
                     fmt::bits(b),
@@ -974,7 +974,7 @@ pub fn process_menu(ui: &mut egui::Ui, p: &Proc, acts: &mut Vec<Act>) {
     }
 }
 
-/// Базовый приоритет процесса → класс приоритета.
+/// Base process priority → priority class.
 pub fn priority_from_base(base: i32) -> Option<u32> {
     Some(match base {
         4 => 0x40,
@@ -1039,11 +1039,11 @@ mod tests {
         }
     }
 
-    /// В дереве ветка «лёгкий родитель + тяжёлый ребёнок» идёт выше среднего одиночного процесса,
-    /// а у свёрнутой ветки в строке — сумма.
+    /// In the tree, a "light parent + heavy child" branch ranks above an average standalone process,
+    /// and a collapsed branch shows the total in its row.
     #[test]
     fn tree_sorts_by_branch_total() {
-        // 100: родитель 10 МБ → ребёнок 101 на 500 МБ; 200: одиночный на 300 МБ.
+        // 100: parent at 10 MB → child 101 at 500 MB; 200: standalone at 300 MB.
         let s = snap(vec![proc(100, 0, 10), proc(101, 100, 500), proc(200, 0, 300)]);
         let settings = crate::settings::Settings {
             tree: true,

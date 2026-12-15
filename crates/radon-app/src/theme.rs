@@ -1,6 +1,6 @@
-//! Тема «Прибор» (направление 3): нейтральный серый без синевы, плотная сетка,
-//! моноширинные числа, приглушённый тёмно-бирюзовый — только для выбранного и активного.
-//! Шрифты (Segoe UI, Consolas) берутся из системы и в exe не встраиваются.
+//! The "Instrument" theme (direction 3): neutral grey with no blue tint, a dense grid,
+//! monospace numbers, muted dark teal used only for selected and active items.
+//! Fonts (Segoe UI, Consolas) come from the system and are not embedded in the exe.
 
 use std::sync::Arc;
 
@@ -8,43 +8,43 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle,
 };
 
-/// Цвета темы — один в один из таблицы токенов макета.
+/// Theme colors, exactly as in the mockup's token table.
 #[derive(Clone, Copy)]
 pub struct Tokens {
-    /// Фон таблицы и страниц
+    /// Table and page background
     pub bg: Color32,
-    /// Панели: панель инструментов, заголовки таблиц, вкладки, строка состояния
+    /// Panels: toolbar, table headers, tabs, status bar
     pub panel: Color32,
-    /// Колонка разделов и заголовок окна
+    /// Section column and window title
     pub side: Color32,
-    /// Поле ввода и значения в рамке
+    /// Input fields and framed values
     pub field: Color32,
-    /// Фон кнопок
+    /// Button background
     pub btn: Color32,
     pub text: Color32,
     pub weak: Color32,
-    /// Нули и неактивное
+    /// Zeros and inactive items
     pub faint: Color32,
-    /// Сетка таблицы
+    /// Table grid
     pub sep: Color32,
-    /// Границы панелей и кнопок
+    /// Panel and button borders
     pub line: Color32,
-    /// Рамки переключателей и флажков
+    /// Radio button and checkbox borders
     pub ctl: Color32,
     pub hover: Color32,
-    /// Заливка выбранной строки и включённой кнопки (текст на ней — `seltext`)
+    /// Fill of the selected row and pressed button (text on it uses `seltext`)
     pub sel: Color32,
     pub seltext: Color32,
     pub accent: Color32,
-    /// Предупреждение: приостановлен, высокая нагрузка
+    /// Warning: suspended, high load
     pub amber: Color32,
-    /// Опасность: не отвечает, критично
+    /// Danger: not responding, critical
     pub red: Color32,
-    /// Заполненные деления шкалы нагрузки
+    /// Filled ticks of the load gauge
     pub load: Color32,
-    /// Пустые деления шкалы
+    /// Empty gauge ticks
     pub track: Color32,
-    /// Пустые деления шкалы на выбранной строке
+    /// Empty gauge ticks on the selected row
     pub tracksel: Color32,
 }
 
@@ -98,12 +98,12 @@ pub const DARK: Tokens = Tokens {
     tracksel: hex(0x3F868E),
 };
 
-/// Токены текущей темы.
+/// Tokens of the current theme.
 pub fn t(ui: &egui::Ui) -> &'static Tokens {
     if ui.visuals().dark_mode { &DARK } else { &LIGHT }
 }
 
-/// Размеры из макета.
+/// Sizes from the mockup.
 pub mod size {
     pub const ROW: f32 = 22.0;
     pub const HEADER: f32 = 24.0;
@@ -114,13 +114,13 @@ pub mod size {
     pub const DETAILS: f32 = 340.0;
     pub const CONTROL: f32 = 24.0;
     pub const TREE_STEP: f32 = 14.0;
-    /// Основной текст и числа
+    /// Body text and numbers
     pub const TEXT: f32 = 12.5;
     pub const SMALL: f32 = 11.5;
     pub const MONO: f32 = 12.0;
 }
 
-/// Моноширинный шрифт чисел (Consolas).
+/// Monospace font for numbers (Consolas).
 pub fn mono(size: f32) -> FontId {
     FontId::monospace(size)
 }
@@ -144,11 +144,11 @@ pub fn setup(ctx: &egui::Context) {
     };
     add("segoe", "segoeui.ttf", FontFamily::Proportional);
     add("consolas", "consola.ttf", FontFamily::Monospace);
-    // Полужирный — для заголовков и высокой нагрузки.
+    // Bold is for headers and high load.
     if !add("segoe-sb", "seguisb.ttf", FontFamily::Name(SEMIBOLD.into())) {
         add("segoe-b", "segoeuib.ttf", FontFamily::Name(SEMIBOLD.into()));
     }
-    // У полужирной семьи должен быть запасной шрифт, даже если файлов нет.
+    // The bold family must have a fallback font even if the files are missing.
     let fallback = fonts
         .families
         .get(&FontFamily::Proportional)
@@ -175,12 +175,12 @@ pub fn setup(ctx: &egui::Context) {
         s.spacing.interact_size.y = size::CONTROL;
         s.spacing.menu_margin = Margin::same(4);
         s.interaction.selectable_labels = true;
-        // Как в диспетчере задач Windows: без анимаций и плавной прокрутки — всё меняется сразу,
-        // поэтому лишних кадров (и нагрузки) нет.
+        // As in Windows Task Manager: no animations or smooth scrolling, everything changes at once,
+        // so there are no extra frames (and no extra load).
         s.animation_time = 0.0;
         s.scroll_animation = egui::style::ScrollAnimation::none();
     });
-    // Колесо мыши прокручивает ровно на три строки таблицы.
+    // The mouse wheel scrolls exactly three table rows.
     ctx.options_mut(|o| o.input_options.line_scroll_speed = 3.0 * (size::ROW + 1.0));
     ctx.style_mut_of(egui::Theme::Dark, |s| visuals(&mut s.visuals, &DARK, true));
     ctx.style_mut_of(egui::Theme::Light, |s| visuals(&mut s.visuals, &LIGHT, false));
@@ -238,14 +238,14 @@ fn visuals(v: &mut egui::Visuals, t: &Tokens, dark: bool) {
 
     w.open = w.active;
 
-    // Таблицы: без «зебры», волосяные разделители строк, заливка при наведении и выборе.
+    // Tables: no striping, hairline row separators, fill on hover and selection.
     let tb = &mut v.table;
     tb.striped = false;
     tb.header_fill = t.panel;
     tb.header_stroke = Stroke::new(1.0, t.line);
     tb.row_stroke = Stroke::new(1.0, t.sep);
     tb.column_stroke = Stroke::new(1.0, t.sep);
-    // Сетка столбцов в теле таблицы (у изменяемых столбцов вместо column_stroke рисуется resize_stroke).
+    // Column grid in the table body (resizable columns draw resize_stroke instead of column_stroke).
     tb.resize_stroke = Some(Stroke::new(1.0, t.sep));
     tb.hovered_row_fill = Some(t.hover);
     tb.selected_row_fill = Some(t.sel);
@@ -262,7 +262,7 @@ pub fn apply(ctx: &egui::Context, theme: crate::settings::Theme) {
     });
 }
 
-/// Цвета статусов.
+/// Status colors.
 #[allow(dead_code)]
 pub fn warn(ui: &egui::Ui) -> Color32 {
     t(ui).amber

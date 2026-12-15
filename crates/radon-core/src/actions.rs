@@ -1,4 +1,4 @@
-//! Действия над процессами и системой.
+//! Actions on processes and the system.
 
 use windows::Win32::Foundation::{HANDLE, HWND, NTSTATUS};
 use windows::Win32::System::Registry::{
@@ -23,7 +23,7 @@ unsafe extern "system" {
     fn NtResumeProcess(process: HANDLE) -> NTSTATUS;
 }
 
-/// Процессы, завершение которых роняет Windows в синий экран.
+/// Processes whose termination crashes Windows into a blue screen.
 pub const CRITICAL_PROCESSES: &[&str] = &[
     "csrss.exe",
     "wininit.exe",
@@ -56,7 +56,7 @@ pub fn suspend(pid: u32, resume: bool) -> ActionResult {
     st.ok().map_err(|e| err_text(&e))
 }
 
-/// Классы приоритета: (значение, название).
+/// Priority classes: (value, name).
 pub const PRIORITIES: &[(u32, &str)] = &[
     (0x100, "Realtime"),
     (0x80, "High"),
@@ -75,7 +75,7 @@ pub fn set_priority(pid: u32, class: u32) -> ActionResult {
     unsafe { SetPriorityClass(h.0, PROCESS_CREATION_FLAGS(class)) }.map_err(|e| err_text(&e))
 }
 
-/// Открыть Проводник с выделенным файлом.
+/// Opens Explorer with the file selected.
 pub fn open_location(path: &str) -> ActionResult {
     use std::os::windows::process::CommandExt;
     std::process::Command::new("explorer.exe")
@@ -85,7 +85,7 @@ pub fn open_location(path: &str) -> ActionResult {
         .map_err(|e| e.to_string())
 }
 
-/// Стандартное окно «Свойства» файла.
+/// The standard file "Properties" window.
 pub fn file_properties(path: &str) -> ActionResult {
     let wpath = wide(path);
     let mut sei = SHELLEXECUTEINFOW {
@@ -124,7 +124,7 @@ fn shell_open(file: &str, args: Option<&str>, verb: &str) -> ActionResult {
     }
 }
 
-/// Поиск по имени файла в интернете (открывается браузер по умолчанию).
+/// Searches the web for the file name (opens the default browser).
 pub fn search_web(query: &str) -> ActionResult {
     let enc: String = query
         .bytes()
@@ -137,18 +137,18 @@ pub fn search_web(query: &str) -> ActionResult {
     open_url(&format!("https://www.google.com/search?q={enc}"))
 }
 
-/// Перезапуск Radon с правами администратора (появится окно UAC).
+/// Restarts Radon as administrator (shows the UAC prompt).
 pub fn restart_as_admin() -> ActionResult {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     shell_open(&exe.to_string_lossy(), Some("--elevated-restart"), "runas")
 }
 
-// ───────────────────── Замена стандартного диспетчера ─────────────────────
+// ───────────────────── Replacing the standard Task Manager ─────────────────────
 
 const IFEO_KEY: PCWSTR =
     w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe");
 
-/// Текущее значение Debugger у taskmgr.exe (если замена включена — путь к заменителю).
+/// Current Debugger value of taskmgr.exe (when replacement is on, the path to the replacement).
 pub fn taskmgr_replacement() -> Option<String> {
     let mut buf = vec![0u16; 1024];
     let mut size = (buf.len() * 2) as u32;
@@ -171,7 +171,7 @@ pub fn taskmgr_replacement() -> Option<String> {
     }
 }
 
-/// Включает или выключает открытие Radon вместо taskmgr.exe. Нужны права администратора.
+/// Turns opening Radon instead of taskmgr.exe on or off. Requires administrator rights.
 pub fn set_taskmgr_replacement(enable: bool) -> ActionResult {
     unsafe {
         let mut key = HKEY::default();
@@ -201,8 +201,8 @@ pub fn set_taskmgr_replacement(enable: bool) -> ActionResult {
     }
 }
 
-/// Запускает настоящий taskmgr.exe. Если замена включена, обходит её:
-/// процесс, созданный под отладчиком, не перенаправляется через IFEO.
+/// Starts the real taskmgr.exe. If replacement is on, bypasses it:
+/// a process created under a debugger is not redirected through IFEO.
 pub fn open_real_taskmgr(elevated: bool) -> ActionResult {
     if taskmgr_replacement().is_none() {
         return shell_open("taskmgr.exe", None, "open");
@@ -241,9 +241,9 @@ pub fn open_real_taskmgr(elevated: bool) -> ActionResult {
     }
 }
 
-/// Найти окно другой копии Radon и вывести его на передний план (для «одной копии»).
-/// Ищем окно с точным заголовком `title`, которое принадлежит процессу с тем же exe-именем,
-/// что и у нас: папка Проводника «radon» тоже называется так, но это не наше окно.
+/// Finds the window of another Radon instance and brings it to the front (for "single instance").
+/// Looks for a window with exactly the title `title` owned by a process with the same exe name
+/// as ours: an Explorer folder named "radon" has the same title, but it is not our window.
 pub fn focus_window(title: &str) -> bool {
     use windows::Win32::Foundation::{LPARAM, TRUE};
     use windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
@@ -275,7 +275,7 @@ pub fn focus_window(title: &str) -> bool {
             .ok()
             .and_then(|h| crate::procinfo::image_path(h.0))
             .map(|p| file_name_lower(&p));
-        // Нет доступа к процессу (копия от администратора) — доверяем заголовку.
+        // No access to the process (an elevated instance): trust the title.
         if exe.is_none() || exe.as_deref() == Some(s.exe.as_str()) {
             s.found = Some(hwnd);
             return BOOL(0);

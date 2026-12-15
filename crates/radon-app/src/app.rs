@@ -1,4 +1,4 @@
-//! Каркас окна: боковое меню, строка состояния, разделы, подтверждения, горячие клавиши.
+//! Window frame: sidebar, status bar, sections, confirmations, keyboard shortcuts.
 
 use crate::i18n::l;
 use crate::lf;
@@ -19,7 +19,7 @@ use crate::settings::{self, Settings, Theme};
 use crate::theme::size;
 use crate::{fmt, theme, widgets};
 
-/// Заголовок окна. По нему вторая копия находит первую.
+/// Window title. A second instance finds the first one by it.
 pub const TITLE: &str = "Radon";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,7 +29,7 @@ enum Section {
     Services,
     Startup,
     System,
-    /// Настройки — отдельный пункт внизу бокового меню.
+    /// Settings: a separate item at the bottom of the sidebar.
     Settings,
 }
 
@@ -114,9 +114,9 @@ pub struct RadonApp {
     scroll_to: Option<usize>,
     icons: Icons,
     last_save: Instant,
-    /// Начало прошлого кадра — для ограничения частоты кадров без vsync
+    /// Start of the previous frame, for capping the frame rate without vsync
     last_frame: Instant,
-    /// Обратный DNS создаётся при первом открытии вкладки «Сеть»
+    /// Reverse DNS is created when the "Network" tab is first opened
     dns: Option<radon_core::net::Resolver>,
     net_hist: crate::net_ui::History,
     shot: Option<crate::shot::Shot>,
@@ -329,7 +329,7 @@ impl RadonApp {
                             }
                         }
                     } else {
-                        // Вставляем в порядке Col::ALL.
+                        // Insert in Col::ALL order.
                         let pos = Col::ALL.iter().position(|x| *x == c).unwrap();
                         let at = self
                             .settings
@@ -367,7 +367,7 @@ impl RadonApp {
     fn do_kill(&mut self, c: &Confirm) {
         let pids = if c.tree { self.descendants(c.key) } else { vec![c.key.0] };
         let mut errors = vec![];
-        // Сначала дочерние, потом родитель.
+        // Children first, then the parent.
         for pid in pids.iter().rev() {
             if let Err(e) = actions::kill(*pid) {
                 errors.push(format!("PID {pid}: {e}"));
@@ -381,12 +381,12 @@ impl RadonApp {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        // Горячие клавиши раздела «Процессы». Другие разделы обрабатывают свои клавиши сами,
-        // поэтому здесь ничего не перехватываем, пока открыт другой раздел.
+        // Shortcuts of the "Processes" section. Other sections handle their own keys,
+        // so nothing is intercepted here while another section is open.
         if self.section != Section::Processes {
             return;
         }
-        // Пока фокус в любом поле ввода, Пробел, Del и стрелки принадлежат полю.
+        // While any text field has focus, Space, Del and the arrow keys belong to the field.
         let typing = ctx.text_edit_focused();
         let (find, refresh, del, space, up, down, esc) = ctx.input_mut(|i| {
             (
@@ -403,7 +403,7 @@ impl RadonApp {
             ctx.memory_mut(|m| m.request_focus(self.search_id));
         }
         if esc && !typing {
-            // Esc вне поиска снимает выбор и закрывает панель подробностей.
+            // Esc outside the search box clears the selection and closes the details panel.
             self.selected = None;
             self.det = None;
         }
@@ -440,7 +440,7 @@ impl RadonApp {
         }
     }
 
-    /// Режим снимка: выбрать процесс, вкладку, раздел и тему из переменных окружения.
+    /// Snapshot mode: select the process, tab, section and theme from environment variables.
     fn shot_setup(&mut self, ctx: &egui::Context, sh: &crate::shot::Shot) {
         match sh.lang.as_deref() {
             Some("ru") => crate::i18n::set(crate::i18n::Language::Russian),
@@ -494,7 +494,7 @@ impl RadonApp {
         for sec in Section::ALL {
             self.nav_item(ui, sec);
         }
-        // «Настройки» прижаты к низу колонки разделов, над ними — линия.
+        // "Settings" is pinned to the bottom of the section column, with a line above it.
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             self.nav_item(ui, Section::Settings);
             let t = theme::t(ui);
@@ -504,7 +504,7 @@ impl RadonApp {
         });
     }
 
-    /// Пункт колонки разделов 84×56: значок 20 px над подписью 11 px.
+    /// An 84×56 section column item: a 20 px icon above an 11 px caption.
     fn nav_item(&mut self, ui: &mut egui::Ui, sec: Section) {
         let t = theme::t(ui);
         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::NAV_ITEM), egui::Sense::click());
@@ -535,7 +535,7 @@ impl RadonApp {
         }
     }
 
-    /// Ячейка строки состояния: отступы 12 px и линия справа.
+    /// Status bar cell: 12 px padding and a line on the right.
     fn status_item(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         let t = theme::t(ui);
         ui.add_space(10.0);
@@ -666,7 +666,7 @@ impl RadonApp {
             .painter()
             .layout_no_wrap("Ctrl+F".into(), egui::FontId::proportional(11.0), t.faint);
         let kbd_w = kbd.size().x;
-        // В узком поле подсказка Ctrl+F не помещается — не рисуем её.
+        // In a narrow field the Ctrl+F hint does not fit, so it is not drawn.
         if self.search.is_empty() && width >= 220.0 {
             ui.painter().galley(
                 egui::pos2(rect.right() - 8.0 - kbd_w, rect.center().y - kbd.size().y / 2.0),
@@ -710,7 +710,7 @@ impl RadonApp {
                 .max_rect(inner)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
-                // Правая группа занимает около 270 px, левые кнопки — около 210: поиск сужается по месту.
+                // The right group takes about 270 px, the left buttons about 210: the search box shrinks to fit.
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let width = (ui.available_width() - 470.0).clamp(140.0, 240.0);
                 self.search_field(ui, width);
@@ -762,7 +762,7 @@ impl RadonApp {
         );
     }
 
-    /// Строка страницы настроек: название раздела слева (200 px), параметры справа, линия снизу.
+    /// Settings page row: section name on the left (200 px), options on the right, a line below.
     fn settings_row(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
         let t = theme::t(ui);
         let left = ui.cursor().left();
@@ -798,10 +798,10 @@ impl RadonApp {
         p.hline(left..=left + full, bottom + 0.5, egui::Stroke::new(1.0, t.sep));
     }
 
-    /// Страница настроек (пункт «Настройки» внизу колонки разделов).
+    /// Settings page (the "Settings" item at the bottom of the section column).
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         let t = theme::t(ui);
-        // Шапка 36 px, как у панели инструментов.
+        // 36 px header, like the toolbar.
         let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::TOOLBAR), egui::Sense::hover());
         ui.painter().rect_filled(bar, 0.0, t.panel);
         ui.painter()
@@ -984,9 +984,9 @@ fn interval_name(ms: u64) -> String {
 }
 
 impl eframe::App for RadonApp {
-    /// Не больше 30 кадров в секунду: анимаций нет, данные приходят раз в интервал, а наведение
-    /// и прокрутка выглядят мгновенными и при 30 кадрах. vsync выключен, поэтому без ограничения
-    /// кадры при движении мыши шли бы без предела. Сон потока процессор не тратит.
+    /// At most 30 frames per second: there are no animations, data arrives once per interval, and hover
+    /// and scrolling look instant even at 30 fps. vsync is off, so without a cap frames would
+    /// run unbounded while the mouse moves. A sleeping thread costs no CPU.
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         const FRAME: Duration = Duration::from_micros(33_333);
         let since = self.last_frame.elapsed();
@@ -996,7 +996,7 @@ impl eframe::App for RadonApp {
         self.last_frame = Instant::now();
     }
 
-    /// Отладочный режим: подставляет движения мыши (перетаскивание границы столбца).
+    /// Debug mode: injects mouse movements (dragging a column border).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         let Some(sh) = &mut self.shot else { return };
         if let Some((col, dx)) = sh.wants_drag().cloned()
@@ -1135,7 +1135,7 @@ impl eframe::App for RadonApp {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(t.bg))
                 .show(ui, |ui| {
-                    // Раздел ещё не готов: логотип и одна строка о том, когда он появится.
+                    // The section is not ready yet: the logo and one line about when it will arrive.
                     let c = ui.max_rect().center();
                     let logo = egui::Rect::from_center_size(c - egui::vec2(0.0, 36.0), egui::vec2(48.0, 48.0));
                     glyphs::logo(ui.painter(), logo, t.faint, t.accent);
@@ -1199,10 +1199,10 @@ impl eframe::App for RadonApp {
                 self.shot_setup(&ctx, &sh);
             }
             self.shot = Some(sh);
-            return; // в режиме снимка настройки не сохраняем
+            return; // settings are not saved in snapshot mode
         }
 
-        // Сохраняем не чаще раза в секунду: при перетаскивании ширины столбца настройки меняются каждый кадр.
+        // Save at most once a second: while a column is being resized, the settings change every frame.
         if self.settings != self.saved {
             if self.last_save.elapsed() >= Duration::from_secs(1) {
                 settings::save(&self.settings);

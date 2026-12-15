@@ -1,15 +1,15 @@
-//! Логотип «Ячейка»: клетка таблицы Менделеева — рамка, символ «Rn», в углу номер 86.
+//! The "Cell" logo: a periodic table cell with a frame, the symbol "Rn" and the number 86 in the corner.
 //!
-//! Одна геометрия на всё: рисование в окне (векторно, `glyphs::logo`) и растеризация
-//! для иконки окна и exe (`rasterize`). Файл подключается и из build.rs, поэтому не зависит от egui.
+//! One geometry for everything: drawing in the window (vector, `glyphs::logo`) and rasterizing
+//! for the window and exe icon (`rasterize`). The file is also included from build.rs, so it does not depend on egui.
 //!
-//! Две сетки: 32×32 для размеров больше 24 px и упрощённая 16×16 (без номера) для маленьких.
+//! Two grids: 32×32 for sizes above 24 px and a simplified 16×16 (no number) for small ones.
 
 #[derive(Clone, Copy)]
 pub enum Prim {
-    /// Залитый прямоугольник со скруглением `r`.
+    /// Filled rectangle with corner radius `r`.
     Rect { x: f32, y: f32, w: f32, h: f32, r: f32 },
-    /// Рамка толщиной `sw`, внешний край — прямоугольник (x, y, w, h) со скруглением `r`.
+    /// Frame of width `sw`; the outer edge is the rectangle (x, y, w, h) with corner radius `r`.
     Frame {
         x: f32,
         y: f32,
@@ -18,7 +18,7 @@ pub enum Prim {
         r: f32,
         sw: f32,
     },
-    /// Дуга кольца: центр, радиус средней линии, толщина, углы в градусах (экранные, y вниз).
+    /// Ring arc: center, radius of the center line, width, angles in degrees (screen space, y down).
     Ring {
         cx: f32,
         cy: f32,
@@ -27,24 +27,24 @@ pub enum Prim {
         a0: f32,
         a1: f32,
     },
-    /// Выпуклый четырёхугольник.
+    /// Convex quadrilateral.
     Quad([(f32, f32); 4]),
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Role {
-    /// Основной цвет (рамка и буквы)
+    /// Main color (frame and letters)
     Ink,
-    /// Акцент (номер 86)
+    /// Accent (the number 86)
     Accent,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Only {
     Both,
-    /// Только у иконки (подложка)
+    /// Icon only (the backing plate)
     Icon,
-    /// Только у знака в интерфейсе (рамка клетки)
+    /// UI mark only (the cell frame)
     Bare,
 }
 
@@ -63,7 +63,7 @@ use Only::{Bare, Both, Icon};
 use Prim::{Frame, Quad, Rect, Ring};
 use Role::{Accent, Ink};
 
-/// Сетка 32×32.
+/// 32×32 grid.
 pub const G32: &[Item] = &[
     item(
         Rect {
@@ -88,7 +88,7 @@ pub const G32: &[Item] = &[
         Ink,
         Bare,
     ),
-    // «8»: контур 3×5 и перемычка
+    // "8": a 3×5 outline and a crossbar
     item(
         Frame {
             x: 5.0,
@@ -112,7 +112,7 @@ pub const G32: &[Item] = &[
         Accent,
         Both,
     ),
-    // «6»: петля 3×3, стойка и верх
+    // "6": a 3×3 loop, a stem and a top
     item(
         Frame {
             x: 9.0,
@@ -147,7 +147,7 @@ pub const G32: &[Item] = &[
         Accent,
         Both,
     ),
-    // «R»: стойка, две перекладины, чаша и ножка
+    // "R": stem, two bars, bowl and leg
     item(
         Rect {
             x: 5.0,
@@ -198,7 +198,7 @@ pub const G32: &[Item] = &[
         Ink,
         Both,
     ),
-    // «n»: две стойки и арка
+    // "n": two stems and an arch
     item(
         Rect {
             x: 18.0,
@@ -235,7 +235,7 @@ pub const G32: &[Item] = &[
     ),
 ];
 
-/// Сетка 16×16 (без номера).
+/// 16×16 grid (no number).
 pub const G16: &[Item] = &[
     item(
         Rect {
@@ -342,17 +342,17 @@ pub const G16: &[Item] = &[
     ),
 ];
 
-/// Сетка под размер в пикселях: до 24 px включительно — упрощённая.
+/// Grid for a size in pixels: up to and including 24 px, the simplified one.
 pub fn grid_for(px: u32) -> (&'static [Item], f32) {
     if px <= 24 { (G16, 16.0) } else { (G32, 32.0) }
 }
 
-/// Цвета иконки приложения: клетка, залитая тёмно-бирюзовым, белые знаки —
-/// как выбранная строка в таблице процессов. Читается на светлой и тёмной панели задач.
+/// Application icon colors: a cell filled with dark teal and white marks,
+/// like the selected row in the process table. Readable on both light and dark taskbars.
 pub const ICON_TILE: [u8; 3] = [0x17, 0x66, 0x6E];
 pub const ICON_INK: [u8; 3] = [0xFF, 0xFF, 0xFF];
 
-// ───────────────────────────── Попадание точки ─────────────────────────────
+// ───────────────────────────── Point hit testing ─────────────────────────────
 
 fn in_rounded(x: f32, y: f32, rx: f32, ry: f32, w: f32, h: f32, r: f32) -> bool {
     if x < rx || y < ry || x > rx + w || y > ry + h {
@@ -394,7 +394,7 @@ pub fn contains(p: &Prim, x: f32, y: f32) -> bool {
             a <= a1
         }
         Prim::Quad(q) => {
-            // Выпуклый четырёхугольник: точка по одну сторону от всех рёбер.
+            // Convex quadrilateral: the point is on the same side of all edges.
             let mut sign = 0.0f32;
             for i in 0..4 {
                 let (x0, y0) = q[i];
@@ -414,7 +414,7 @@ pub fn contains(p: &Prim, x: f32, y: f32) -> bool {
     }
 }
 
-/// Растеризация иконки приложения в RGBA (не premultiplied), сглаживание 4×4 выборки на пиксель.
+/// Rasterizes the application icon to RGBA (not premultiplied), with 4×4 supersampling per pixel.
 pub fn rasterize(size: u32) -> Vec<u8> {
     let (items, grid) = grid_for(size);
     let items: Vec<&Item> = items.iter().filter(|i| i.only != Only::Bare).collect();
@@ -427,7 +427,7 @@ pub fn rasterize(size: u32) -> Vec<u8> {
                 for sx in 0..n {
                     let u = (px as f32 + (sx as f32 + 0.5) / n as f32) / size as f32 * grid;
                     let v = (py as f32 + (sy as f32 + 0.5) / n as f32) / size as f32 * grid;
-                    // Верхний (последний в списке) примитив перекрывает нижние.
+                    // The top (last in the list) primitive covers the ones below.
                     let hit = items.iter().rev().find(|i| contains(&i.prim, u, v));
                     if let Some(i) = hit {
                         let c = if i.only == Only::Icon { ICON_TILE } else { ICON_INK };

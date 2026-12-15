@@ -1,13 +1,13 @@
-//! Виджеты темы «Прибор»: кнопки, шкала из делений, вкладки-«корешки», поля и таблица свойств.
-//! Все цвета — из `theme::t(ui)`, поэтому страницы, построенные на этих виджетах, перекрашиваются сами.
+//! Widgets of the "Instrument" theme: buttons, a tick gauge, tab "spines", fields and a property table.
+//! All colors come from `theme::t(ui)`, so pages built from these widgets recolor themselves.
 
 use eframe::egui::{self, Painter, Rect, Response, Sense, Stroke, StrokeKind, vec2};
 
 use crate::glyphs::{self, Glyph};
 use crate::theme::{self, size};
 
-/// Кнопка 24 px: фон `btn`, рамка 1 px, значок 14 px, текст и стрелка вниз (если это меню).
-/// `on` — включённое состояние: заливка `sel`, текст и значок `seltext`.
+/// 24 px button: `btn` background, 1 px border, 14 px icon, text and a down arrow (if it is a menu).
+/// `on` is the pressed state: `sel` fill, text and icon in `seltext`.
 pub fn tool_button(ui: &mut egui::Ui, glyph: Option<Glyph>, text: Option<&str>, on: bool, dropdown: bool) -> Response {
     let t = theme::t(ui);
     let fg = if on { t.seltext } else { t.text };
@@ -76,8 +76,8 @@ pub fn tool_button(ui: &mut egui::Ui, glyph: Option<Glyph>, text: Option<&str>, 
     resp
 }
 
-/// Шкала из делений 3×10 px с промежутком 1 px, как на измерительном приборе.
-/// `filled` из `total` делений закрашены; последние `warn` закрашенных — цветом предупреждения.
+/// A gauge of 3×10 px ticks with a 1 px gap, like on a measuring instrument.
+/// `filled` of `total` ticks are painted; the last `warn` painted ones use the warning color.
 pub struct Scale {
     pub filled: usize,
     pub total: usize,
@@ -88,7 +88,7 @@ pub struct Scale {
 impl Scale {
     pub const WIDTH8: f32 = 8.0 * 4.0 - 1.0;
 
-    /// Шкала для доли 0..1: число делений = 8·√доля (мелкая нагрузка тоже видна).
+    /// Gauge for a fraction 0..1: tick count = 8·√fraction (so small loads are visible too).
     pub fn frac(frac: f32, selected: bool) -> Self {
         let f = frac.clamp(0.0, 1.0);
         let filled = if f <= 0.0 {
@@ -128,14 +128,14 @@ impl Scale {
     }
 }
 
-/// Шкала для строки состояния (восемь делений, высота 9 px).
+/// Gauge for the status bar (eight ticks, 9 px high).
 pub fn meter(ui: &mut egui::Ui, frac: f32) {
     let t = theme::t(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(Scale::WIDTH8, 9.0), Sense::hover());
     Scale::frac(frac, false).paint(ui.painter(), t, rect.left_center(), 9.0);
 }
 
-/// Вкладки-«корешки»: полоса 26 px на фоне панели, у активной — фон страницы и черта 2 px сверху.
+/// Tab "spines": a 26 px strip on the panel background; the active one gets the page background and a 2 px line on top.
 pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, current: &mut T, items: &[(T, &str)]) {
     let t = theme::t(ui);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
@@ -172,20 +172,20 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, current: &mut T, items: &[(T
     }
 }
 
-/// Подпись поля (11,5 px, приглушённая).
+/// Field caption (11.5 px, muted).
 fn key_label(ui: &mut egui::Ui, key: &str) {
     let t = theme::t(ui);
     ui.label(egui::RichText::new(key).size(size::SMALL).color(t.weak));
     ui.add_space(-4.0);
 }
 
-/// Поле «ключ над значением».
+/// A "key above value" field.
 pub fn field(ui: &mut egui::Ui, key: &str, value: impl Into<egui::WidgetText>) {
     key_label(ui, key);
     ui.add(egui::Label::new(value).wrap());
 }
 
-/// Моноширинное значение в рамке (путь, командная строка, рабочая папка).
+/// Monospace value in a frame (path, command line, working directory).
 pub fn mono_box(ui: &mut egui::Ui, key: &str, value: &str) -> Response {
     let t = theme::t(ui);
     key_label(ui, key);
@@ -201,17 +201,17 @@ pub fn mono_box(ui: &mut egui::Ui, key: &str, value: &str) -> Response {
         .response
 }
 
-/// Ширина столбца ключей в таблице свойств.
+/// Width of the key column in the property table.
 const KV_KEY: f32 = 118.0;
 
-/// Строка таблицы свойств в рамке: ключ на фоне панели (118 px), значение справа.
-/// Перед первой строкой вызовите [`kv_top`].
+/// A framed property table row: key on the panel background (118 px), value to the right.
+/// Call [`kv_top`] before the first row.
 pub fn kv_row(ui: &mut egui::Ui, key: &str, value: impl Into<egui::WidgetText>) {
     let t = theme::t(ui);
     let left = ui.cursor().left();
     let full = ui.available_width();
     let top = ui.cursor().top();
-    // Сначала значение (оно задаёт высоту строки), потом под него — фон ключа и рамку.
+    // Value first (it sets the row height), then the key background and the frame under it.
     let bg = ui.painter().add(egui::Shape::Noop);
     let value_rect = Rect::from_min_size(
         egui::pos2(left + KV_KEY + 7.0, top),
@@ -244,7 +244,7 @@ pub fn kv_row(ui: &mut egui::Ui, key: &str, value: impl Into<egui::WidgetText>) 
     p.hline(left..=left + full, bottom - 0.5, Stroke::new(1.0, t.sep));
 }
 
-/// Верхняя граница таблицы свойств.
+/// Top border of the property table.
 pub fn kv_top(ui: &mut egui::Ui) {
     let t = theme::t(ui);
     let left = ui.cursor().left();
@@ -253,12 +253,12 @@ pub fn kv_top(ui: &mut egui::Ui) {
         .hline(left..=left + full, ui.cursor().top() - 0.5, Stroke::new(1.0, t.line));
 }
 
-/// Переключатель (радиокнопка) 13 px, ровно по тексту. Строка 24 px.
+/// 13 px radio button, aligned with the text. 24 px row.
 pub fn radio(ui: &mut egui::Ui, on: bool, text: &str) -> Response {
     choice(ui, on, text, true, true)
 }
 
-/// Флажок 13 px, ровно по тексту. Строка 24 px.
+/// 13 px checkbox, aligned with the text. 24 px row.
 pub fn check(ui: &mut egui::Ui, on: bool, text: &str, enabled: bool) -> Response {
     choice(ui, on, text, false, enabled)
 }
@@ -313,7 +313,7 @@ fn choice(ui: &mut egui::Ui, on: bool, text: &str, round: bool, enabled: bool) -
     resp
 }
 
-/// Нижняя граница таблицы свойств (после последней строки).
+/// Bottom border of the property table (after the last row).
 pub fn kv_bottom(ui: &mut egui::Ui) {
     let t = theme::t(ui);
     let left = ui.cursor().left();

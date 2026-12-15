@@ -1,4 +1,4 @@
-//! Настройки в %APPDATA%\Radon\settings.json.
+//! Settings in %APPDATA%\Radon\settings.json.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,8 +19,8 @@ pub enum Theme {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
-    /// Версия формата: при смене набора столбцов по умолчанию старые настройки обновляются.
-    /// В старых файлах поля нет — читается как 0.
+    /// Format version: when the default column set changes, old settings are migrated.
+    /// Old files have no such field: it reads as 0.
     #[serde(default)]
     pub version: u32,
     pub interval_ms: u64,
@@ -29,11 +29,11 @@ pub struct Settings {
     pub sort: Col,
     pub sort_desc: bool,
     pub theme: Theme,
-    /// Ширины столбцов, заданные пользователем
+    /// Column widths set by the user
     pub widths: HashMap<Col, f32>,
-    /// Определять имена узлов по IP (обратный DNS). Единственный сетевой запрос Radon.
+    /// Resolve host names from IPs (reverse DNS). Radon's only network request.
     pub reverse_dns: bool,
-    /// Язык интерфейса; по умолчанию английский.
+    /// UI language; English by default.
     pub language: Language,
 }
 
@@ -67,13 +67,13 @@ pub fn load() -> Settings {
         .unwrap_or_default();
     let migrate = s.version < VERSION;
     if s.version < 2 {
-        // v2: новые столбцы по умолчанию (без PID и издателя, с ГП).
+        // v2: new default columns (no PID and publisher, with GPU).
         s.columns = Col::DEFAULT.to_vec();
         s.widths.clear();
     }
     if s.version < 4 {
-        // v3: ширины до этой версии сохранялись с полями ячейки и росли при каждом запуске;
-        // v4: дизайн «Прибор» с другими ширинами столбцов.
+        // v3: before this version widths were saved with cell padding and grew on every start;
+        // v4: the "Instrument" design with different column widths.
         s.widths.clear();
     }
     s.version = VERSION;
@@ -83,7 +83,7 @@ pub fn load() -> Settings {
     if !s.columns.contains(&Col::Name) {
         s.columns.insert(0, Col::Name);
     }
-    // Сортировка по скрытому столбцу выглядит как «без сортировки» — возвращаем память.
+    // Sorting by a hidden column looks like "unsorted": fall back to Memory.
     if !s.columns.contains(&s.sort) {
         s.sort = if s.columns.contains(&Col::Memory) {
             Col::Memory

@@ -1,6 +1,6 @@
-//! Встраивает иконку приложения (логотип «Ячейка») в radon.exe.
-//! Иконка рисуется тем же кодом, что и в окне (src/logo.rs), и собирается в .ico.
-//! Для GNU-toolchain нужен windres (есть в MSYS2/MinGW); если его нет — exe соберётся без иконки.
+//! Embeds the application icon (the "Cell" logo) into radon.exe.
+//! The icon is drawn by the same code as in the window (src/logo.rs) and packed into an .ico.
+//! The GNU toolchain needs windres (ships with MSYS2/MinGW); without it the exe is built without an icon.
 
 #[path = "src/logo.rs"]
 #[allow(dead_code)]
@@ -39,7 +39,9 @@ fn main() {
         if ok {
             println!("cargo:rustc-link-arg-bins={}", obj.display());
         } else {
-            println!("cargo:warning=windres не найден: radon.exe соберётся без иконки (окно иконку всё равно покажет)");
+            println!(
+                "cargo:warning=windres not found: radon.exe will be built without an icon (the window still shows one)"
+            );
         }
     } else {
         let res = out.join("radon.res");
@@ -53,12 +55,12 @@ fn main() {
         if ok {
             println!("cargo:rustc-link-arg-bins={}", res.display());
         } else {
-            println!("cargo:warning=rc.exe не найден: radon.exe соберётся без иконки");
+            println!("cargo:warning=rc.exe not found: radon.exe will be built without an icon");
         }
     }
 }
 
-/// .ico с изображениями в формате BMP (32 бита, с альфой) — без сжатия, но и без зависимостей.
+/// .ico with BMP images (32-bit, with alpha): uncompressed, but also dependency-free.
 fn build_ico() -> Vec<u8> {
     let images: Vec<(u32, Vec<u8>)> = SIZES.iter().map(|&s| (s, dib(s, &logo::rasterize(s)))).collect();
     let mut f = Vec::new();
@@ -80,7 +82,7 @@ fn build_ico() -> Vec<u8> {
     f
 }
 
-/// BITMAPINFOHEADER + BGRA снизу вверх + маска AND (вся прозрачность — в альфе).
+/// BITMAPINFOHEADER + bottom-up BGRA + AND mask (all transparency is in the alpha).
 fn dib(size: u32, rgba: &[u8]) -> Vec<u8> {
     let mut d = Vec::new();
     d.extend_from_slice(&40u32.to_le_bytes());

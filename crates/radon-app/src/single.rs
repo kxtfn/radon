@@ -1,5 +1,5 @@
-//! Одна копия программы. Повторный запуск (например, ещё одно Ctrl+Shift+Esc)
-//! выводит на передний план уже открытое окно.
+//! Single instance. Starting again (for example, another Ctrl+Shift+Esc)
+//! brings the already open window to the front.
 
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, WAIT_ABANDONED, WAIT_OBJECT_0,
@@ -9,8 +9,8 @@ use windows::core::w;
 
 use radon_core::util::Handle;
 
-/// Возвращает дескриптор мьютекса (держать до выхода) или None, если копия уже запущена.
-/// `wait` — запуск после «Перезапустить от администратора»: ждём, пока старая копия закроется.
+/// Returns the mutex handle (hold it until exit), or None if an instance is already running.
+/// `wait`: started after "Restart as administrator", so wait for the old instance to close.
 pub fn acquire(wait: bool) -> Option<Handle> {
     unsafe {
         let h = CreateMutexW(None, true, w!("Local\\Radon.TaskManager.SingleInstance"));
@@ -26,7 +26,7 @@ pub fn acquire(wait: bool) -> Option<Handle> {
                 radon_core::actions::focus_window(crate::app::TITLE);
                 None
             }
-            // Мьютекс создан копией с другими правами (например, от администратора).
+            // The mutex was created by an instance with different rights (for example, as administrator).
             Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
                 if wait {
                     std::thread::sleep(std::time::Duration::from_millis(1500));
