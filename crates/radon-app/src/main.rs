@@ -5,12 +5,18 @@
 mod app;
 mod details_ui;
 mod fmt;
+mod glyphs;
 mod icons_ui;
+mod logo;
 mod net_ui;
 mod procs;
 mod settings;
+mod shot;
 mod single;
 mod theme;
+mod widgets;
+
+use std::sync::Arc;
 
 use eframe::egui;
 
@@ -18,8 +24,14 @@ fn main() -> eframe::Result {
     // Windows передаёт заменителю taskmgr аргументы вида "C:\Windows\system32\taskmgr.exe /0".
     // Они не нужны: смотрим только на свой флаг.
     let elevated_restart = std::env::args().any(|a| a == "--elevated-restart");
-    let Some(_instance) = single::acquire(elevated_restart) else {
-        return Ok(());
+    let shot_mode = shot::Shot::enabled();
+    let _instance = if shot_mode {
+        None
+    } else {
+        let Some(h) = single::acquire(elevated_restart) else {
+            return Ok(());
+        };
+        Some(h)
     };
     install_panic_log();
 
@@ -27,8 +39,15 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(app::TITLE)
+            .with_icon(Arc::new(egui::IconData {
+                rgba: logo::rasterize(64, logo::APP_ICON),
+                width: 64,
+                height: 64,
+            }))
             .with_inner_size([1180.0, 700.0])
-            .with_min_inner_size([760.0, 420.0]),
+            .with_min_inner_size([760.0, 420.0])
+            // Снимок для проверки дизайна рисуется за пределами экрана, чтобы не мешать.
+            .with_position(if shot_mode { [-4000.0, -4000.0] } else { [80.0, 60.0] }),
         ..Default::default()
     };
     eframe::run_native(

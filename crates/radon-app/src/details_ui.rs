@@ -7,7 +7,7 @@ use radon_core::details::ProcDetails;
 use radon_core::fileinfo::SigStatus;
 
 use crate::procs::{Act, Key, display_name};
-use crate::{fmt, theme};
+use crate::{fmt, theme, widgets};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -29,38 +29,49 @@ pub fn show(
     loading: bool,
     hist: &crate::net_ui::History,
     dns: Option<&radon_core::net::Resolver>,
+    icons: &mut crate::icons_ui::Icons,
     acts: &mut Vec<Act>,
 ) {
     let p = snap.get(key.0).filter(|p| p.key() == key);
-    ui.add_space(6.0);
-    match p {
-        Some(p) => {
-            ui.heading(display_name(p));
-            let sub = p.info.description().map(str::to_string).unwrap_or_default();
-            ui.label(
-                RichText::new(format!(
-                    "PID {}{}{}",
-                    p.raw.pid,
-                    if sub.is_empty() { "" } else { " · " },
-                    sub
-                ))
-                .weak(),
-            );
-        }
-        None => {
-            ui.heading("Процесс завершён");
-            ui.label(RichText::new(format!("PID {} больше не существует", key.0)).weak());
-        }
-    }
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(tab, Tab::General, "Общее");
-        ui.selectable_value(tab, Tab::Origin, "Происхождение");
-        ui.selectable_value(tab, Tab::Resources, "Ресурсы");
-        ui.selectable_value(tab, Tab::Modules, "Модули");
-        ui.selectable_value(tab, Tab::Network, "Сеть");
+    let t = theme::t(ui);
+    // Заголовок: иконка 32 px, имя полужирным, PID и состояние.
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.spacing_mut().item_spacing.x = 10.0;
+        icons.show_sized(ui, p.and_then(|p| p.info.path.as_deref()), crate::icons_ui::LARGE);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (name, sub) = match p {
+                Some(p) => {
+                    let state = if p.raw.suspended {
+                        "Приостановлен"
+                    } else {
+                        "Выполняется"
+                    };
+                    (display_name(p).to_string(), format!("PID {} · {state}", p.raw.pid))
+                }
+                None => (
+                    "Процесс завершён".to_string(),
+                    format!("PID {} больше не существует", key.0),
+                ),
+            };
+            ui.add(egui::Label::new(RichText::new(name).font(theme::semibold(15.0)).color(t.text)).truncate());
+            ui.label(RichText::new(sub).size(12.0).color(t.weak));
+        });
     });
-    ui.separator();
+    ui.add_space(10.0);
+    widgets::tabs(
+        ui,
+        tab,
+        &[
+            (Tab::General, "Общее"),
+            (Tab::Origin, "Происхождение"),
+            (Tab::Resources, "Ресурсы"),
+            (Tab::Modules, "Модули"),
+            (Tab::Network, "Сеть"),
+        ],
+    );
 
     let det = det.filter(|d| (d.pid, d.create_time) == key);
     if *tab == Tab::Modules {
@@ -68,28 +79,31 @@ pub fn show(
         return;
     }
     if *tab == Tab::Network {
-        crate::net_ui::show(ui, snap, p, hist, dns, acts);
+        egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+            crate::net_ui::show(ui, snap, p, hist, dns, acts);
+        });
         return;
     }
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .show(ui, |ui| match *tab {
-            Tab::General => general(ui, p, det, loading, acts),
-            Tab::Origin => match p {
-                Some(p) => origin(ui, snap, p, acts),
-                None => {
-                    ui.label("Процесс уже завершился.");
-                }
-            },
-            Tab::Resources => resources(ui, p, det),
-            Tab::Network | Tab::Modules => {}
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            match *tab {
+                Tab::General => general(ui, p, det, loading, acts),
+                Tab::Origin => match p {
+                    Some(p) => origin(ui, snap, p, acts),
+                    None => {
+                        ui.label("Процесс уже завершился.");
+                    }
+                },
+                Tab::Resources => resources(ui, p, det),
+                Tab::Network | Tab::Modules => {}
+            }
         });
+    });
 }
 
 fn field(ui: &mut egui::Ui, name: &str, value: impl Into<egui::WidgetText>) {
-    ui.label(RichText::new(name).small().weak());
-    ui.add(egui::Label::new(value).wrap());
-    ui.add_space(6.0);
+    widgets::field(ui, name, value);
 }
 
 fn mono(s: &str) -> RichText {
@@ -97,6 +111,7 @@ fn mono(s: &str) -> RichText {
 }
 
 fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loading: bool, acts: &mut Vec<Act>) {
+    let t = theme::t(ui);
     let info = p.map(|p| p.info.clone());
     let path = det
         .and_then(|d| d.path.clone())
@@ -104,24 +119,24 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
 
     match &path {
         Some(path) => {
-            field(ui, "Путь к файлу", mono(path));
+            field(ui, "Путь", path.as_str());
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("Открыть расположение").clicked() {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if widgets::tool_button(ui, None, Some("Открыть папку"), false, false).clicked() {
                     acts.push(Act::OpenLocation(path.clone()));
                 }
-                if ui.small_button("Свойства").clicked() {
+                if widgets::tool_button(ui, None, Some("Свойства"), false, false).clicked() {
                     acts.push(Act::Properties(path.clone()));
                 }
-                if ui.small_button("Копировать").clicked() {
+                if widgets::tool_button(ui, None, Some("Копировать"), false, false).clicked() {
                     acts.push(Act::Copy(path.clone()));
                 }
             });
-            ui.add_space(8.0);
         }
         None => field(
             ui,
-            "Путь к файлу",
-            RichText::new("Нет доступа — нужны права администратора").weak(),
+            "Путь",
+            RichText::new("Нет доступа — нужны права администратора").color(t.weak),
         ),
     }
 
@@ -129,7 +144,7 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
         if loading {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Загрузка подробностей…");
+                ui.label(RichText::new("Загрузка подробностей…").color(t.weak));
             });
         }
         return;
@@ -137,98 +152,90 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
 
     match &d.cmdline {
         Ok(c) if !c.is_empty() => {
-            field(ui, "Командная строка (параметры запуска)", mono(c));
-            if ui.small_button("Копировать командную строку").clicked() {
-                acts.push(Act::Copy(c.clone()));
-            }
-            ui.add_space(8.0);
+            let r = widgets::mono_box(ui, "Командная строка", c);
+            r.context_menu(|ui| {
+                if ui.button("Копировать командную строку").clicked() {
+                    acts.push(Act::Copy(c.clone()));
+                    ui.close();
+                }
+            });
         }
-        Ok(_) => field(ui, "Командная строка", RichText::new("пустая").weak()),
+        Ok(_) => field(ui, "Командная строка", RichText::new("пустая").color(t.weak)),
         Err(e) => field(
             ui,
             "Командная строка",
-            RichText::new(format!("Нет доступа: {e}")).weak(),
+            RichText::new(format!("Нет доступа: {e}")).color(t.weak),
         ),
     }
     match &d.cwd {
-        Ok(c) if !c.is_empty() => field(ui, "Рабочая папка", mono(c)),
+        Ok(c) if !c.is_empty() => field(ui, "Рабочая папка", c.as_str()),
         Ok(_) => {}
-        Err(e) => field(ui, "Рабочая папка", RichText::new(format!("Нет доступа: {e}")).weak()),
+        Err(e) => field(
+            ui,
+            "Рабочая папка",
+            RichText::new(format!("Нет доступа: {e}")).color(t.weak),
+        ),
     }
 
-    if let Some(v) = &d.version {
-        if let Some(x) = &v.description {
-            field(ui, "Описание", x.as_str());
-        }
-        if let Some(x) = &v.company {
-            field(ui, "Компания", x.as_str());
-        }
-        if let Some(x) = &v.product {
-            field(ui, "Продукт", x.as_str());
-        }
-        if let Some(x) = &v.version {
-            field(ui, "Версия файла", x.as_str());
-        }
-    }
-
+    ui.add_space(2.0);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    widgets::kv_top(ui);
+    let v = d.version.as_deref();
+    let dash = || "—".to_string();
+    widgets::kv_row(
+        ui,
+        "Описание",
+        v.and_then(|v| v.description.clone()).unwrap_or_else(dash),
+    );
+    widgets::kv_row(ui, "Компания", v.and_then(|v| v.company.clone()).unwrap_or_else(dash));
+    widgets::kv_row(ui, "Версия", v.and_then(|v| v.version.clone()).unwrap_or_else(dash));
     if let Some(sig) = &d.signature {
-        let kind = if sig.catalog {
-            " (через каталог Windows)"
-        } else {
-            ""
-        };
+        let kind = if sig.catalog { " (каталог Windows)" } else { "" };
         let text = match &sig.status {
             SigStatus::Valid => RichText::new(format!(
-                "✔ Подписан: {}{kind}",
+                "Подписан: {}{kind}",
                 sig.signer.as_deref().unwrap_or("неизвестно кем")
             ))
-            .color(theme::ok(ui)),
-            SigStatus::Unsigned => RichText::new("Не подписан").color(theme::warn(ui)),
-            SigStatus::Invalid(e) => RichText::new(format!("⚠ Подпись недействительна: {e}")).color(theme::bad(ui)),
-            SigStatus::NoAccess => RichText::new("Файл не удалось открыть для проверки").weak(),
+            .color(t.text),
+            SigStatus::Unsigned => RichText::new("Не подписан").color(t.amber),
+            SigStatus::Invalid(e) => RichText::new(format!("Подпись недействительна: {e}")).color(t.red),
+            SigStatus::NoAccess => RichText::new("Файл не удалось открыть").color(t.weak),
         };
-        field(ui, "Цифровая подпись", text);
+        widgets::kv_row(ui, "Цифровая подпись", text);
     }
-
     if let Some(i) = &info {
-        field(
+        widgets::kv_row(
             ui,
             "Пользователь",
-            i.user_full.as_deref().or(i.user.as_deref()).unwrap_or("—"),
+            i.user_full.clone().or(i.user.clone()).unwrap_or_else(dash),
         );
         let elev = match i.elevated {
-            Some(true) => "да",
-            Some(false) => "нет",
+            Some(true) => "Да",
+            Some(false) => "Нет",
             None => "—",
         };
-        field(ui, "Права администратора (повышен)", elev);
-        field(ui, "Уровень целостности", i.integrity.unwrap_or("—"));
-        field(
-            ui,
-            "Разрядность",
-            match i.is_32bit {
-                Some(true) => "32 бит",
-                Some(false) => "64 бит",
-                None => "—",
-            },
-        );
+        widgets::kv_row(ui, "Повышенные права", elev);
+        widgets::kv_row(ui, "Целостность", i.integrity.unwrap_or("—"));
+        let bits = match i.is_32bit {
+            Some(true) => "32 бита",
+            Some(false) => "64 бита",
+            None => "—",
+        };
+        widgets::kv_row(ui, "Разрядность", bits);
     }
     if let Some(p) = p {
         let now = radon_core::util::now_filetime();
         let ago = ((now - p.raw.create_time).max(0) / 10_000_000) as u64;
-        field(
+        widgets::kv_row(
             ui,
-            "Запущен",
-            format!(
-                "{} (работает {})",
-                radon_core::util::format_local_time(p.raw.create_time),
-                fmt::duration(ago)
-            ),
+            "Время запуска",
+            radon_core::util::format_local_time(p.raw.create_time),
         );
-        field(ui, "Сеанс", p.raw.session.to_string());
+        widgets::kv_row(ui, "Работает", fmt::duration(ago));
+        widgets::kv_row(ui, "Сеанс", p.raw.session.to_string());
     }
     if let Some(pc) = d.priority_class {
-        field(ui, "Приоритет", radon_core::actions::priority_name(pc));
+        widgets::kv_row(ui, "Приоритет", radon_core::actions::priority_name(pc));
     }
 }
 
@@ -243,19 +250,21 @@ fn origin(ui: &mut egui::Ui, snap: &Snapshot, p: &Proc, acts: &mut Vec<Act>) {
                 .small()
                 .weak(),
         );
-        for s in svcs {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(&s.display);
-                ui.label(RichText::new(&s.name).weak().monospace());
-            });
-        }
-        ui.add_space(10.0);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            widgets::kv_top(ui);
+            for s in svcs {
+                widgets::kv_row(ui, &s.name, s.display.as_str());
+            }
+        });
     }
 
+    ui.add_space(4.0);
     ui.label(RichText::new("Цепочка запуска (снизу вверх)").small().weak());
+    ui.spacing_mut().item_spacing.y = 4.0;
     let mut cur = p.raw.clone();
     let mut depth = 0;
-    ui.label(format!("● {} (PID {})", display_name(p), p.raw.pid));
+    ui.label(format!("• {} (PID {})", display_name(p), p.raw.pid));
     while depth < 24 {
         depth += 1;
         if let Some(par) = snap.parent_of(&cur) {

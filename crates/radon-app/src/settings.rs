@@ -34,7 +34,7 @@ pub struct Settings {
     pub reverse_dns: bool,
 }
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -65,6 +65,10 @@ pub fn load() -> Settings {
     if s.version < 2 {
         // v2: новые столбцы по умолчанию (без PID и издателя, с ГП).
         s.columns = Col::DEFAULT.to_vec();
+        s.widths.clear();
+    }
+    if s.version < 3 {
+        // v3: ширины до этой версии сохранялись с полями ячейки и росли при каждом запуске.
         s.widths.clear();
     }
     s.version = VERSION;

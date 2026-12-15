@@ -10,10 +10,12 @@ use radon_core::collector::{Cmd, Collector, Snapshot};
 use radon_core::details::{DetailsRequest, DetailsWorker, ProcDetails};
 
 use crate::details_ui::{self, Tab};
+use crate::glyphs::{self, Glyph};
 use crate::icons_ui::Icons;
 use crate::procs::{self, Act, Col, ProcView};
 use crate::settings::{self, Settings, Theme};
-use crate::{fmt, theme};
+use crate::theme::size;
+use crate::{fmt, theme, widgets};
 
 /// Заголовок окна. По нему вторая копия находит первую.
 pub const TITLE: &str = "Radon";
@@ -44,13 +46,13 @@ impl Section {
             Section::System => "Состояние ПК",
         }
     }
-    fn icon(self) -> char {
+    fn icon(self) -> Glyph {
         match self {
-            Section::Apps => theme::icon::APPS,
-            Section::Processes => theme::icon::PROCESSES,
-            Section::Services => theme::icon::SERVICES,
-            Section::Startup => theme::icon::STARTUP,
-            Section::System => theme::icon::SYSTEM,
+            Section::Apps => Glyph::Apps,
+            Section::Processes => Glyph::Processes,
+            Section::Services => Glyph::Services,
+            Section::Startup => Glyph::Startup,
+            Section::System => Glyph::Health,
         }
     }
     fn planned(self) -> &'static str {
@@ -92,12 +94,12 @@ pub struct RadonApp {
     elevated: bool,
     replaced: Option<String>,
     scroll_to: Option<usize>,
-    show_details: bool,
     icons: Icons,
     last_save: Instant,
     /// Обратный DNS создаётся при первом открытии вкладки «Сеть»
     dns: Option<radon_core::net::Resolver>,
     net_hist: crate::net_ui::History,
+    shot: Option<crate::shot::Shot>,
 }
 
 impl RadonApp {
@@ -128,11 +130,11 @@ impl RadonApp {
             elevated: radon_core::procinfo::current_process_elevated(),
             replaced: actions::taskmgr_replacement(),
             scroll_to: None,
-            show_details: true,
             icons: Icons::new(&cc.egui_ctx),
             last_save: Instant::now(),
             dns: None,
             net_hist: Default::default(),
+            shot: crate::shot::Shot::from_env(),
         }
     }
 
@@ -355,13 +357,18 @@ impl RadonApp {
                 !typing && i.consume_key(Modifiers::NONE, Key::Space),
                 !typing && i.consume_key(Modifiers::NONE, Key::ArrowUp),
                 !typing && i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                typing && i.consume_key(Modifiers::NONE, Key::Escape),
+                i.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
         if find {
             ctx.memory_mut(|m| m.request_focus(self.search_id));
         }
-        if esc {
+        if esc && !typing {
+            // Esc вне поиска снимает выбор и закрывает панель подробностей.
+            self.selected = None;
+            self.det = None;
+        }
+        if esc && typing {
             self.search.clear();
             ctx.memory_mut(|m| m.surrender_focus(self.search_id));
         }
@@ -394,48 +401,75 @@ impl RadonApp {
         }
     }
 
+    /// Режим снимка: выбрать процесс, вкладку, раздел и тему из переменных окружения.
+    fn shot_setup(&mut self, ctx: &egui::Context, sh: &crate::shot::Shot) {
+        match sh.theme.as_deref() {
+            Some("dark") => ctx.set_theme(egui::ThemePreference::Dark),
+            Some("light") => ctx.set_theme(egui::ThemePreference::Light),
+            _ => {}
+        }
+        if let Some(sec) = sh.section.as_deref() {
+            self.section = match sec {
+                "apps" => Section::Apps,
+                "services" => Section::Services,
+                "startup" => Section::Startup,
+                "system" => Section::System,
+                _ => Section::Processes,
+            };
+        }
+        if let Some(name) = sh.select.as_deref() {
+            let best = self
+                .snap
+                .procs
+                .iter()
+                .filter(|p| p.raw.name.eq_ignore_ascii_case(name))
+                .max_by_key(|p| p.raw.private_ws)
+                .map(|p| p.key());
+            if let Some(k) = best {
+                self.select(k);
+                self.scroll_to = self.view.row_of(&self.snap, k);
+            }
+        }
+        self.det_tab = match sh.tab.as_deref() {
+            Some("origin") => Tab::Origin,
+            Some("resources") => Tab::Resources,
+            Some("modules") => Tab::Modules,
+            Some("network") => Tab::Network,
+            _ => Tab::General,
+        };
+    }
+
     fn set_paused(&mut self, p: bool) {
         self.paused = p;
         self.collector.send(Cmd::SetPaused(p));
     }
 
     fn nav(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(10.0);
-        ui.label(RichText::new("Radon").heading().strong());
-        ui.add_space(12.0);
+        let t = theme::t(ui);
+        ui.add_space(8.0);
         for s in Section::ALL {
-            let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+            let (rect, r) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), size::NAV_ITEM), egui::Sense::click());
             let selected = self.section == s;
-            let v = ui.visuals();
+            let p = ui.painter();
             if selected {
-                ui.painter().rect_filled(rect, 3.0, v.widgets.active.weak_bg_fill);
-                let bar = egui::Rect::from_min_size(
-                    rect.left_top() + egui::vec2(0.0, 8.0),
-                    egui::vec2(3.0, rect.height() - 16.0),
+                p.rect_filled(rect, 0.0, t.sel);
+                p.rect_filled(
+                    egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())),
+                    0.0,
+                    t.accent,
                 );
-                ui.painter().rect_filled(bar, 1.5, v.selection.stroke.color);
             } else if r.hovered() {
-                ui.painter().rect_filled(rect, 3.0, v.widgets.hovered.weak_bg_fill);
+                p.rect_filled(rect, 0.0, t.hover);
             }
-            let color = if selected {
-                v.strong_text_color()
-            } else {
-                v.text_color()
-            };
-            let icon_font = egui::FontId::new(15.0, egui::FontFamily::Name(theme::ICONS.into()));
-            ui.painter().text(
-                rect.left_center() + egui::vec2(14.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                s.icon(),
-                icon_font,
-                color,
-            );
-            ui.painter().text(
+            let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(22.0, 0.0), egui::vec2(16.0, 16.0));
+            glyphs::paint(p, icon, s.icon(), if selected { t.accent } else { t.weak });
+            p.text(
                 rect.left_center() + egui::vec2(40.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 s.title(),
-                egui::FontId::proportional(14.0),
-                color,
+                egui::FontId::proportional(13.0),
+                t.text,
             );
             if r.clicked() {
                 self.section = s;
@@ -443,107 +477,207 @@ impl RadonApp {
         }
     }
 
+    /// Ячейка строки состояния: отступы 12 px и линия справа.
+    fn status_item(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+        let t = theme::t(ui);
+        ui.add_space(12.0);
+        add(ui);
+        ui.add_space(12.0);
+        let x = ui.cursor().left() - ui.spacing().item_spacing.x / 2.0 + 3.0;
+        let r = ui.max_rect();
+        ui.painter().vline(x, r.y_range(), egui::Stroke::new(1.0, t.line));
+    }
+
     fn status(&mut self, ui: &mut egui::Ui) {
         let s = self.snap.clone();
-        ui.horizontal(|ui| {
-            ui.label(format!("ЦП {}", fmt::pct(s.cpu_total)));
-            ui.separator();
+        let t = theme::t(ui);
+        let weak = |text: &str| RichText::new(text).size(12.0).color(t.weak);
+        let val = |text: String| RichText::new(text).size(12.0).color(t.text);
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            Self::status_item(ui, |ui| {
+                ui.label(weak("ЦП"));
+                ui.label(val(fmt::pct(s.cpu_total)));
+                widgets::meter(ui, s.cpu_total / 100.0);
+            });
             if let Some(g) = s.gpu_total {
-                ui.label(format!("ГП {}", fmt::pct(g)));
-                ui.separator();
+                Self::status_item(ui, |ui| {
+                    ui.label(weak("ГП"));
+                    ui.label(val(fmt::pct(g)));
+                    widgets::meter(ui, g / 100.0);
+                });
             }
-            let mp = if s.mem_total > 0 {
-                s.mem_used as f32 / s.mem_total as f32 * 100.0
+            let frac = if s.mem_total > 0 {
+                s.mem_used as f32 / s.mem_total as f32
             } else {
                 0.0
             };
-            ui.label(format!(
-                "Память {} из {} ({:.0} %)",
-                fmt::bytes(s.mem_used),
-                fmt::bytes(s.mem_total),
-                mp
-            ));
-            ui.separator();
-            ui.label(format!("Процессов: {}", s.procs.len()));
-            ui.separator();
-            ui.label(format!("Потоков: {}", fmt::num(s.threads_total)));
+            Self::status_item(ui, |ui| {
+                ui.label(weak("Память"));
+                ui.label(val(format!(
+                    "{} из {} ({:.0} %)",
+                    fmt::bytes(s.mem_used),
+                    fmt::bytes(s.mem_total),
+                    frac * 100.0
+                )));
+                widgets::meter(ui, frac);
+            });
+            Self::status_item(ui, |ui| {
+                ui.label(weak("Процессов:"));
+                ui.label(val(s.procs.len().to_string()));
+            });
+            Self::status_item(ui, |ui| {
+                ui.label(weak("Потоков:"));
+                ui.label(val(fmt::num(s.threads_total)));
+            });
             if self.paused {
-                ui.separator();
-                ui.label(RichText::new("Обновление на паузе").color(theme::warn(ui)));
+                Self::status_item(ui, |ui| {
+                    ui.label(RichText::new("Обновление на паузе").size(12.0).color(t.amber));
+                });
             }
             if let Some((msg, at)) = &self.toast
                 && at.elapsed() < Duration::from_secs(6)
             {
-                ui.separator();
-                ui.label(RichText::new(msg).color(theme::bad(ui)));
+                let msg = msg.clone();
+                Self::status_item(ui, |ui| {
+                    ui.label(RichText::new(msg).size(12.0).color(t.red));
+                });
                 ui.ctx().request_repaint_after(Duration::from_secs(6));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(12.0);
                 if self.elevated {
-                    ui.label(RichText::new("Администратор").weak());
-                } else if ui
-                    .small_button("Перезапустить от администратора")
-                    .on_hover_text("Откроет пути, командные строки и действия для системных процессов")
-                    .clicked()
-                {
-                    match actions::restart_as_admin() {
-                        Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                        Err(e) => self.toast(format!("Не удалось перезапустить: {e}")),
+                    ui.label(val("Администратор".into()));
+                    glyphs::show(ui, Glyph::Shield, 14.0, t.weak);
+                } else {
+                    let r = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new("Перезапустить от администратора")
+                                    .size(12.0)
+                                    .color(t.accent),
+                            )
+                            .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text("Откроет пути, командные строки, трафик и действия для системных процессов");
+                    glyphs::show(ui, Glyph::Shield, 14.0, t.weak);
+                    if r.clicked() {
+                        match actions::restart_as_admin() {
+                            Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(e) => self.toast(format!("Не удалось перезапустить: {e}")),
+                        }
                     }
                 }
+                let x = ui.cursor().right() - 9.0;
+                ui.painter()
+                    .vline(x, ui.max_rect().y_range(), egui::Stroke::new(1.0, t.line));
             });
         });
+    }
+
+    fn search_field(&mut self, ui: &mut egui::Ui, width: f32) {
+        let t = theme::t(ui);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, size::CONTROL), egui::Sense::hover());
+        let focused = ui.ctx().memory(|m| m.has_focus(self.search_id));
+        ui.painter().rect(
+            rect,
+            3.0,
+            t.field,
+            egui::Stroke::new(1.0, if focused { t.accent } else { t.line }),
+            egui::StrokeKind::Inside,
+        );
+        let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(16.0, 0.0), egui::vec2(16.0, 16.0));
+        glyphs::paint(ui.painter(), icon, Glyph::Search, t.weak);
+        let kbd = ui
+            .painter()
+            .layout_no_wrap("Ctrl+F".into(), egui::FontId::proportional(11.0), t.faint);
+        let kbd_w = kbd.size().x;
+        if self.search.is_empty() {
+            ui.painter().galley(
+                egui::pos2(rect.right() - 8.0 - kbd_w, rect.center().y - kbd.size().y / 2.0),
+                kbd,
+                t.faint,
+            );
+        }
+        let edit_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 30.0, rect.top() + 1.0),
+            egui::pos2(rect.right() - 12.0 - kbd_w, rect.bottom() - 1.0),
+        );
+        let hint = if width < 230.0 {
+            "Поиск"
+        } else {
+            "Поиск: имя, PID или путь"
+        };
+        ui.put(
+            edit_rect,
+            egui::TextEdit::singleline(&mut self.search)
+                .id(self.search_id)
+                .frame(egui::Frame::NONE)
+                .hint_text(RichText::new(hint).color(t.weak))
+                .align(egui::Align2::LEFT_CENTER)
+                .margin(egui::Margin::ZERO),
+        );
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        ui.horizontal(|ui| {
-            // Справа кнопки занимают ~560 px: поле поиска сужается, чтобы они не наезжали друг на друга.
-            let width = (ui.available_width() - 560.0).clamp(110.0, 320.0);
-            let hint = if width < 260.0 {
-                "Поиск (Ctrl+F)"
-            } else {
-                "Поиск: имя, PID, путь, издатель  (Ctrl+F)"
-            };
-            let te = egui::TextEdit::singleline(&mut self.search)
-                .id(self.search_id)
-                .hint_text(hint)
-                .desired_width(width);
-            ui.add(te);
-            ui.toggle_value(&mut self.settings.tree, "Дерево")
-                .on_hover_text("Показать, какой процесс какой запустил");
-            procs::columns_button(ui, &self.settings.columns, acts);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.settings_menu(ui);
-                let label = if self.paused {
-                    "Продолжить"
-                } else {
-                    "Пауза"
-                };
-                if ui.button(label).on_hover_text("Пробел").clicked() {
-                    self.set_paused(!self.paused);
+        let t = theme::t(ui);
+        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::TOOLBAR), egui::Sense::hover());
+        ui.painter().rect_filled(bar, 0.0, t.panel);
+        ui.painter()
+            .hline(bar.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0, t.line));
+        let inner = bar.shrink2(egui::vec2(8.0, 0.0));
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                // Правая группа занимает около 270 px, левые кнопки — около 210: поиск сужается по месту.
+                let width = (ui.available_width() - 500.0).clamp(140.0, 264.0);
+                self.search_field(ui, width);
+                if widgets::tool_button(ui, Some(Glyph::Processes), Some("Дерево"), self.settings.tree, false)
+                    .on_hover_text("Показать, какой процесс какой запустил")
+                    .clicked()
+                {
+                    self.settings.tree = !self.settings.tree;
                 }
-                let iv = self.settings.interval_ms;
-                egui::ComboBox::from_id_salt("interval")
-                    .selected_text(interval_name(iv))
-                    .width(70.0)
-                    .show_ui(ui, |ui| {
+                let cols = widgets::tool_button(ui, Some(Glyph::Columns), Some("Столбцы"), false, true);
+                egui::Popup::menu(&cols).show(|ui| procs::columns_menu(ui, &self.settings.columns, acts));
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let gear =
+                        widgets::tool_button(ui, Some(Glyph::Gear), None, false, false).on_hover_text("Настройки");
+                    egui::Popup::menu(&gear).width(300.0).show(|ui| self.settings_menu(ui));
+                    let pause_glyph = if self.paused { Glyph::Play } else { Glyph::Pause };
+                    if widgets::tool_button(ui, Some(pause_glyph), None, self.paused, false)
+                        .on_hover_text(if self.paused {
+                            "Продолжить (Пробел)"
+                        } else {
+                            "Пауза (Пробел)"
+                        })
+                        .clicked()
+                    {
+                        self.set_paused(!self.paused);
+                    }
+                    let iv = self.settings.interval_ms;
+                    let ivb = widgets::tool_button(ui, Some(Glyph::Refresh), Some(&interval_name(iv)), false, true)
+                        .on_hover_text("Как часто обновлять данные");
+                    egui::Popup::menu(&ivb).show(|ui| {
                         for ms in [500, 1000, 2000, 5000] {
                             ui.selectable_value(&mut self.settings.interval_ms, ms, interval_name(ms));
                         }
-                    })
-                    .response
-                    .on_hover_text("Как часто обновлять данные");
-                if self.settings.interval_ms != iv {
-                    self.collector
-                        .send(Cmd::SetInterval(Duration::from_millis(self.settings.interval_ms)));
-                }
-                ui.checkbox(&mut self.show_details, "Подробности");
-            });
-        });
+                    });
+                    if self.settings.interval_ms != iv {
+                        self.collector
+                            .send(Cmd::SetInterval(Duration::from_millis(self.settings.interval_ms)));
+                    }
+                    ui.label(RichText::new("Обновление").size(12.0).color(t.weak));
+                });
+            },
+        );
     }
 
     fn settings_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Настройки", |ui| {
+        {
             ui.label(RichText::new("Тема").weak());
             let before = self.settings.theme;
             ui.radio_value(&mut self.settings.theme, Theme::System, "Как в Windows");
@@ -602,7 +736,7 @@ impl RadonApp {
                 self.result("Не удалось открыть", r);
                 ui.close();
             }
-        });
+        }
     }
 }
 
@@ -621,10 +755,7 @@ impl eframe::App for RadonApp {
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let flags = &self.collector.flags;
         flags.minimized.store(minimized, Ordering::Relaxed);
-        let net_tab = self.section == Section::Processes
-            && self.show_details
-            && self.selected.is_some()
-            && self.det_tab == Tab::Network;
+        let net_tab = self.section == Section::Processes && self.selected.is_some() && self.det_tab == Tab::Network;
         let net_col = self.section == Section::Processes && self.settings.columns.contains(&Col::Net);
         flags.want_traffic.store(net_tab || net_col, Ordering::Relaxed);
         flags.want_conns.store(net_tab, Ordering::Relaxed);
@@ -634,26 +765,28 @@ impl eframe::App for RadonApp {
         }
         self.keyboard(&ctx);
 
+        let t = theme::t(ui);
         egui::Panel::left("nav")
             .resizable(false)
-            .exact_size(150.0)
+            .exact_size(size::SIDEBAR)
+            .frame(egui::Frame::new().fill(t.side))
             .show(ui, |ui| self.nav(ui));
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.add_space(2.0);
-            self.status(ui);
-        });
+        egui::Panel::bottom("status")
+            .resizable(false)
+            .exact_size(size::STATUS)
+            .frame(egui::Frame::new().fill(t.panel))
+            .show(ui, |ui| self.status(ui));
 
         let mut acts = Vec::new();
         if self.section == Section::Processes {
-            if self.show_details
-                && let Some(k) = self.selected
-            {
+            if let Some(k) = self.selected {
                 let snap = self.snap.clone();
                 let loading = self.det_pending == Some(k);
                 egui::Panel::right("details")
                     .resizable(true)
-                    .default_size(390.0)
+                    .default_size(size::DETAILS)
                     .size_range(280.0..=760.0)
+                    .frame(egui::Frame::new().fill(t.panel))
                     .show(ui, |ui| {
                         details_ui::show(
                             ui,
@@ -664,37 +797,51 @@ impl eframe::App for RadonApp {
                             loading,
                             &self.net_hist,
                             self.dns.as_ref(),
+                            &mut self.icons,
                             &mut acts,
                         );
                     });
             }
-            egui::CentralPanel::default().show(ui, |ui| {
-                self.toolbar(ui, &mut acts);
-                ui.add_space(4.0);
-                if self.snap.seq == 0 {
-                    ui.centered_and_justified(|ui| ui.spinner());
-                } else {
-                    let snap = self.snap.clone();
-                    let scroll = self.scroll_to.take();
-                    self.view.show(
-                        ui,
-                        &snap,
-                        &self.settings,
-                        &self.search,
-                        self.selected,
-                        scroll,
-                        &mut self.icons,
-                        &mut acts,
-                    );
-                }
-            });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.bg))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    self.toolbar(ui, &mut acts);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    if self.snap.seq == 0 {
+                        ui.centered_and_justified(|ui| ui.spinner());
+                    } else {
+                        let snap = self.snap.clone();
+                        let scroll = self.scroll_to.take();
+                        self.view.show(
+                            ui,
+                            &snap,
+                            &self.settings,
+                            &self.search,
+                            self.selected,
+                            scroll,
+                            &mut self.icons,
+                            &mut acts,
+                        );
+                    }
+                });
         } else {
             let text = self.section.planned();
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new(text).weak());
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.bg))
+                .show(ui, |ui| {
+                    // Раздел ещё не готов: логотип и одна строка о том, когда он появится.
+                    let c = ui.max_rect().center();
+                    let logo = egui::Rect::from_center_size(c - egui::vec2(0.0, 36.0), egui::vec2(48.0, 48.0));
+                    glyphs::logo(ui.painter(), logo, t.faint, t.accent);
+                    ui.painter().text(
+                        c + egui::vec2(0.0, 12.0),
+                        egui::Align2::CENTER_CENTER,
+                        text,
+                        egui::FontId::proportional(13.0),
+                        t.weak,
+                    );
                 });
-            });
         }
         self.apply(&ctx, acts);
 
@@ -738,6 +885,14 @@ impl eframe::App for RadonApp {
                     self.do_kill(&c);
                 }
             }
+        }
+
+        if let Some(mut sh) = self.shot.take() {
+            if sh.step(&ctx) {
+                self.shot_setup(&ctx, &sh);
+            }
+            self.shot = Some(sh);
+            return; // в режиме снимка настройки не сохраняем
         }
 
         // Сохраняем не чаще раза в секунду: при перетаскивании ширины столбца настройки меняются каждый кадр.

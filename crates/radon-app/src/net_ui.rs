@@ -209,11 +209,11 @@ fn graph(ui: &mut egui::Ui, hist: &History) {
     );
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("━ приём")
+            RichText::new("— приём")
                 .small()
                 .color(ui.visuals().selection.stroke.color),
         );
-        ui.label(RichText::new("━ отправка").small().weak());
+        ui.label(RichText::new("— отправка").small().weak());
         ui.label(RichText::new("за последнюю минуту").small().weak());
     });
 }

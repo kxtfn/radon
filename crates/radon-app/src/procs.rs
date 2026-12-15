@@ -8,6 +8,7 @@ use egui_extras::{Column, TableBuilder};
 use radon_core::collector::{Proc, Snapshot};
 use serde::{Deserialize, Serialize};
 
+use crate::glyphs::{self, Glyph};
 use crate::icons_ui::Icons;
 use crate::{fmt, theme};
 
@@ -99,12 +100,17 @@ impl Col {
 
     pub fn width(self) -> f32 {
         match self {
-            Col::Name => 230.0,
-            Col::Pid | Col::Ppid | Col::Session | Col::Bits | Col::Threads => 70.0,
-            Col::Cpu | Col::Gpu => 70.0,
-            Col::Memory | Col::Disk | Col::Handles => 90.0,
-            Col::Net => 100.0,
-            Col::Status | Col::Elevated => 100.0,
+            Col::Name => 240.0,
+            Col::Status => 112.0,
+            Col::Cpu => 60.0,
+            Col::Gpu => 56.0,
+            Col::Memory => 88.0,
+            Col::Disk => 80.0,
+            Col::Net => 96.0,
+            Col::Pid | Col::Ppid | Col::Session | Col::Threads => 70.0,
+            Col::Bits => 90.0,
+            Col::Handles => 90.0,
+            Col::Elevated => 80.0,
             Col::Publisher | Col::Description | Col::User => 170.0,
             Col::StartTime => 140.0,
             Col::Path => 300.0,
@@ -289,10 +295,12 @@ impl ProcView {
             .resizable(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
-        for (i, c) in cols.iter().enumerate() {
+        // Имя тянется на всё свободное место (как в макете), остальные столбцы — своей ширины.
+        for c in &cols {
             let w = s.widths.get(c).copied().unwrap_or_else(|| c.width());
-            tb = tb.column(if i + 1 == cols.len() {
-                Column::remainder().at_least(60.0).clip(true)
+            tb = tb.column(if *c == Col::Name {
+                // Не тянется вручную: так egui пересчитывает его ширину каждый кадр под окно.
+                Column::remainder().at_least(160.0).clip(true).resizable(false)
             } else {
                 Column::initial(w).at_least(40.0).clip(true)
             });
@@ -301,38 +309,38 @@ impl ProcView {
             tb = tb.scroll_to_row(r, None);
         }
 
-        let mem_scale = (snap.mem_total as f32 * 0.08).max(1.0);
-        let mut rects: Vec<(Col, egui::Rect)> = Vec::with_capacity(cols.len());
+        let lead = Leaders::of(snap);
+        let ncols = cols.len();
+        let mut rects: Vec<(Col, egui::Rect)> = Vec::with_capacity(ncols);
         let prev_rects = std::mem::take(&mut self.header_rects);
         let drag = &mut self.drag;
-        tb.header(28.0, |mut h| {
-            for &c in &cols {
+        tb.header(theme::size::HEADER, |mut h| {
+            for (i, &c) in cols.iter().enumerate() {
                 h.col(|ui| {
-                    let rect = ui.max_rect();
-                    rects.push((c, rect));
+                    let t = theme::t(ui);
+                    let inner = ui.max_rect();
+                    let outer = inner.expand2(egui::vec2(8.0, 0.0));
+                    rects.push((c, outer));
+                    let dragging = *drag == Some(c);
+                    if dragging {
+                        ui.painter().rect_filled(outer, 0.0, t.hover);
+                    }
+                    if i + 1 < ncols {
+                        ui.painter()
+                            .vline(outer.right() - 0.5, outer.y_range(), egui::Stroke::new(1.0, t.line));
+                    }
                     // Края оставляем свободными: там ручки изменения ширины.
-                    let hit = rect.shrink2(egui::vec2(6.0, 0.0));
+                    let hit = outer.shrink2(egui::vec2(6.0, 0.0));
                     let mut r = ui.interact(hit, ui.scope_id().with(("hdr", c)), Sense::click_and_drag());
-                    let active = s.sort == c;
-                    let arrow = if active {
-                        if s.sort_desc { " ↓" } else { " ↑" }
+                    let sorted = s.sort == c;
+                    let color = if dragging {
+                        t.faint
+                    } else if sorted || r.hovered() {
+                        t.text
                     } else {
-                        ""
+                        t.weak
                     };
-                    let mut text = RichText::new(format!("{}{arrow}", c.title())).small();
-                    text = if active {
-                        text.strong()
-                    } else {
-                        text.color(ui.visuals().weak_text_color())
-                    };
-                    let layout = if c.numeric() {
-                        Layout::right_to_left(Align::Center)
-                    } else {
-                        Layout::left_to_right(Align::Center)
-                    };
-                    ui.with_layout(layout, |ui| {
-                        ui.add(egui::Label::new(text).selectable(false));
-                    });
+                    header_label(ui, inner, c, sorted.then_some(s.sort_desc), color);
                     if let Some(hint) = c.hint() {
                         r = r.on_hover_text(hint);
                     }
@@ -352,14 +360,36 @@ impl ProcView {
             }
         })
         .body(|body| {
-            body.rows(26.0, self.rows.len(), |mut row| {
+            body.rows(theme::size::ROW, self.rows.len(), |mut row| {
                 let r = self.rows[row.index()];
                 let p = &snap.procs[r.idx];
                 let key = p.key();
-                row.set_selected(selected == Some(key));
-                for &c in &cols {
+                let sel = selected == Some(key);
+                row.set_selected(sel);
+                for (i, &c) in cols.iter().enumerate() {
                     row.col(|ui| {
-                        cell(ui, c, p, r, tree, mem_scale, &self.collapsed, icons, acts);
+                        if sel && i == 0 {
+                            // Полоса 2 px акцентного цвета у выбранной строки.
+                            let outer = ui.max_rect().expand2(egui::vec2(8.0, 0.0));
+                            let stripe =
+                                egui::Rect::from_min_size(outer.left_top(), egui::vec2(2.0, outer.height() + 1.0));
+                            ui.painter()
+                                .with_clip_rect(ui.clip_rect().expand2(egui::vec2(8.0, 1.0)))
+                                .rect_filled(stripe, 0.0, theme::t(ui).accent);
+                        }
+                        cell(
+                            ui,
+                            c,
+                            p,
+                            r,
+                            tree,
+                            sel,
+                            &lead,
+                            snap.mem_total,
+                            &self.collapsed,
+                            icons,
+                            acts,
+                        );
                     });
                 }
                 let resp = row.response();
@@ -371,11 +401,13 @@ impl ProcView {
         });
 
         // Ширины столбцов (кроме последнего, он тянется на остаток) — в настройки.
-        for (i, (c, rect)) in rects.iter().enumerate() {
-            if i + 1 < rects.len() {
+        for (c, rect) in rects.iter() {
+            if *c != Col::Name {
+                // rect — внешний прямоугольник ячейки, а Column::initial ждёт ширину без полей (2×8 px).
+                let w = rect.width() - 16.0;
                 let saved = s.widths.get(c).copied().unwrap_or_else(|| c.width());
-                if (saved - rect.width()).abs() > 0.5 {
-                    acts.push(Act::ColumnWidth(*c, rect.width()));
+                if (saved - w).abs() > 0.5 {
+                    acts.push(Act::ColumnWidth(*c, w));
                 }
             }
         }
@@ -384,37 +416,54 @@ impl ProcView {
         if let Some(c) = self.drag {
             if let Some(pos) = ui.ctx().pointer_interact_pos() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                let t = theme::t(ui);
                 let painter = ui.ctx().layer_painter(egui::LayerId::new(
                     egui::Order::Foreground,
                     egui::Id::unique("col-drag"),
                 ));
-                let accent = ui.visuals().selection.stroke.color;
                 if let Some(first) = rects.first() {
                     let i = drop_index(&rects, pos.x);
                     let x = rects
                         .get(i)
                         .map(|r| r.1.left())
                         .unwrap_or_else(|| rects.last().unwrap().1.right());
-                    let top = first.1.top();
-                    painter.line_segment(
-                        [egui::pos2(x, top), egui::pos2(x, top + 28.0)],
-                        egui::Stroke::new(2.0, accent),
+                    let (top, bottom) = (first.1.top(), ui.max_rect().bottom());
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(x - 1.0, top), egui::pos2(x + 1.0, bottom)),
+                        0.0,
+                        t.accent,
                     );
+                    let tri = |y: f32, dir: f32| {
+                        egui::Shape::convex_polygon(
+                            vec![
+                                egui::pos2(x - 4.0, y),
+                                egui::pos2(x + 4.0, y),
+                                egui::pos2(x, y + 4.0 * dir),
+                            ],
+                            t.accent,
+                            egui::Stroke::NONE,
+                        )
+                    };
+                    painter.add(tri(top, 1.0));
+                    painter.add(tri(bottom, -1.0));
                 }
-                let galley = painter.layout_no_wrap(
-                    c.title().to_string(),
-                    egui::FontId::proportional(12.0),
-                    ui.visuals().strong_text_color(),
+                let w = c.width().clamp(72.0, 140.0);
+                let ghost = egui::Rect::from_min_size(pos + egui::vec2(-w / 2.0, -14.0), egui::vec2(w, 28.0));
+                painter.rect(
+                    ghost,
+                    0.0,
+                    t.panel,
+                    egui::Stroke::new(1.0, t.accent),
+                    egui::StrokeKind::Inside,
                 );
-                let rect =
-                    egui::Rect::from_min_size(pos + egui::vec2(12.0, 4.0), galley.size() + egui::vec2(12.0, 6.0));
-                painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
-                painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
-                painter.galley(
-                    rect.min + egui::vec2(6.0, 3.0),
-                    galley,
-                    ui.visuals().strong_text_color(),
-                );
+                let inner = ghost.shrink2(egui::vec2(8.0, 0.0));
+                let galley = painter.layout_no_wrap(c.title().to_string(), egui::FontId::proportional(12.0), t.text);
+                let gx = if c.numeric() {
+                    inner.right() - galley.size().x
+                } else {
+                    inner.left()
+                };
+                painter.galley(egui::pos2(gx, inner.center().y - galley.size().y / 2.0), galley, t.text);
             }
             if !ui.ctx().input(|i| i.pointer.any_down()) {
                 self.drag = None;
@@ -477,6 +526,112 @@ pub fn display_name(p: &Proc) -> &str {
     }
 }
 
+/// Лидеры столбцов: полоса нагрузки считается от самого большого значения в столбце
+/// (с нижней границей, чтобы фоновая мелочь не рисовала полные полосы).
+struct Leaders {
+    cpu: f32,
+    gpu: f32,
+    mem: f32,
+    disk: f32,
+    net: f32,
+}
+
+impl Leaders {
+    fn of(snap: &Snapshot) -> Self {
+        let mut l = Leaders {
+            cpu: 10.0,
+            gpu: 10.0,
+            mem: 256.0 * MB,
+            disk: MB,
+            net: MB / 8.0,
+        };
+        for p in &snap.procs {
+            if p.raw.pid == 0 {
+                continue; // «Бездействие системы» — не нагрузка
+            }
+            l.cpu = l.cpu.max(p.cpu);
+            l.gpu = l.gpu.max(p.gpu);
+            l.mem = l.mem.max(p.raw.private_ws as f32);
+            l.disk = l.disk.max(p.io_rate as f32);
+            l.net = l.net.max(p.net.map_or(0, |n| n.rate()) as f32);
+        }
+        l
+    }
+}
+
+const MB: f32 = 1024.0 * 1024.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Level {
+    Zero,
+    Normal,
+    High,
+    Critical,
+}
+
+fn level(v: f32, high: f32, critical: f32, zero: f32) -> Level {
+    if v < zero {
+        Level::Zero
+    } else if v >= critical {
+        Level::Critical
+    } else if v >= high {
+        Level::High
+    } else {
+        Level::Normal
+    }
+}
+
+/// Число справа и полоса нагрузки 2 px у нижнего края ячейки, растущая справа.
+fn number(ui: &mut egui::Ui, text: String, frac: f32, lv: Level, sel: bool) {
+    let t = theme::t(ui);
+    let inner = ui.max_rect();
+    let color = match lv {
+        Level::Zero if sel => t.weak,
+        Level::Zero => t.faint,
+        Level::Critical => t.red,
+        _ => t.text,
+    };
+    let font = match lv {
+        Level::High | Level::Critical => theme::semibold(13.0),
+        _ => egui::FontId::proportional(13.0),
+    };
+    if lv != Level::Zero {
+        let w = (inner.width() * frac.clamp(0.0, 1.0)).max(2.0);
+        let bar_color = match lv {
+            _ if sel => t.weak,
+            Level::Critical => t.red,
+            Level::High => t.text,
+            _ => t.load,
+        };
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(inner.right() - w, inner.bottom() - 2.0),
+            inner.right_bottom(),
+        );
+        ui.painter().rect_filled(bar, 0.0, bar_color);
+    }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.add(egui::Label::new(RichText::new(text).font(font).color(color)).selectable(false));
+    });
+}
+
+/// Подпись заголовка: 12 px, у отсортированного — треугольник.
+fn header_label(ui: &mut egui::Ui, inner: egui::Rect, c: Col, sort_desc: Option<bool>, color: egui::Color32) {
+    let p = ui.painter();
+    let galley = p.layout_no_wrap(c.title().to_string(), egui::FontId::proportional(12.0), color);
+    let tri = if sort_desc.is_some() { 12.0 } else { 0.0 };
+    let w = galley.size().x + tri;
+    let x = if c.numeric() { inner.right() - w } else { inner.left() };
+    let y = inner.center().y - galley.size().y / 2.0;
+    p.galley(egui::pos2(x, y), galley.clone(), color);
+    if let Some(desc) = sort_desc {
+        let r = egui::Rect::from_center_size(
+            egui::pos2(x + galley.size().x + 7.0, inner.center().y),
+            egui::vec2(12.0, 12.0),
+        );
+        glyphs::paint(p, r, if desc { Glyph::SortDown } else { Glyph::SortUp }, color);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cell(
     ui: &mut egui::Ui,
@@ -484,115 +639,169 @@ fn cell(
     p: &Proc,
     r: Row,
     tree: bool,
-    mem_scale: f32,
+    sel: bool,
+    lead: &Leaders,
+    mem_total: u64,
     collapsed: &HashSet<Key>,
     icons: &mut Icons,
     acts: &mut Vec<Act>,
 ) {
-    let right = |ui: &mut egui::Ui, text: String, heat: Option<egui::Color32>| {
-        if let Some(col) = heat {
-            let rect = ui.max_rect().expand2(egui::vec2(4.0, 2.0));
-            ui.painter().rect_filled(rect, 0.0, col);
-        }
+    let t = theme::t(ui);
+    let plain = |ui: &mut egui::Ui, s: &str, color: egui::Color32| {
+        ui.add(
+            egui::Label::new(RichText::new(s).color(color))
+                .selectable(false)
+                .truncate(),
+        );
+    };
+    let right_plain = |ui: &mut egui::Ui, s: String| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(egui::Label::new(text).selectable(false));
+            ui.add(egui::Label::new(RichText::new(s).color(t.text)).selectable(false));
         });
     };
-    let text = |ui: &mut egui::Ui, t: &str| {
-        ui.add(egui::Label::new(t).selectable(false).truncate());
-    };
     let dash = "—";
+    let name_color = if p.raw.suspended { t.amber } else { t.text };
     match c {
         Col::Name => {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add_space(r.depth as f32 * 16.0);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(r.depth as f32 * theme::size::TREE_STEP - 2.0);
             if r.has_children {
                 let open = !collapsed.contains(&p.key());
-                let glyph = if open {
-                    theme::icon::CHEVRON_DOWN
-                } else {
-                    theme::icon::CHEVRON_RIGHT
-                };
-                let b = ui.add(
-                    egui::Button::new(theme::icon_text(glyph, 9.0).color(ui.visuals().weak_text_color()))
-                        .frame(false)
-                        .min_size(egui::vec2(12.0, 12.0)),
-                );
-                if b.clicked() {
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::click());
+                let g = if open { Glyph::ChevronDown } else { Glyph::ChevronRight };
+                glyphs::paint(ui.painter(), rect, g, if resp.hovered() { t.text } else { t.weak });
+                if resp.clicked() {
                     acts.push(Act::ToggleNode(p.key()));
                 }
             } else if tree {
-                ui.add_space(12.0);
+                ui.add_space(16.0);
             }
+            ui.add_space(2.0);
             icons.show(ui, p.info.path.as_deref());
-            text(ui, display_name(p));
+            ui.add_space(6.0);
+            // Имя занимает всё место до PID; PID — приглушённо справа, чтобы различать одинаковые имена.
+            let pid = ui
+                .painter()
+                .layout_no_wrap(p.raw.pid.to_string(), egui::FontId::proportional(12.0), t.weak);
+            let name_w = (ui.available_width() - pid.size().x - 8.0).max(20.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(name_w, theme::size::ROW),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(name_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(display_name(p)).color(name_color))
+                            .selectable(false)
+                            .truncate(),
+                    );
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(p.raw.pid.to_string()).size(12.0).color(t.weak)).selectable(false),
+                );
+            });
         }
-        Col::Pid => right(ui, p.raw.pid.to_string(), None),
+        Col::Pid => right_plain(ui, p.raw.pid.to_string()),
         Col::Status => {
             if p.raw.suspended {
-                ui.add(egui::Label::new(RichText::new("Приостановлен").color(theme::warn(ui))).selectable(false));
+                plain(ui, "Приостановлен", t.amber);
             } else {
-                text(ui, "Работает");
+                plain(ui, "Выполняется", t.weak);
             }
         }
-        Col::Cpu => right(ui, fmt::pct(p.cpu), theme::heat(ui, p.cpu / 25.0)),
-        Col::Gpu => right(ui, fmt::pct(p.gpu), theme::heat(ui, p.gpu / 50.0)),
-        Col::Memory => right(
+        Col::Cpu => number(
             ui,
-            fmt::bytes(p.raw.private_ws),
-            theme::heat(ui, p.raw.private_ws as f32 / mem_scale),
+            fmt::pct(p.cpu),
+            p.cpu / lead.cpu,
+            level(p.cpu, 50.0, 85.0, 0.05),
+            sel,
         ),
-        Col::Disk => right(
+        Col::Gpu => number(
             ui,
-            fmt::rate(p.io_rate),
-            theme::heat(ui, p.io_rate as f32 / (50.0 * 1024.0 * 1024.0)),
+            fmt::pct(p.gpu),
+            p.gpu / lead.gpu,
+            level(p.gpu, 50.0, 85.0, 0.05),
+            sel,
         ),
-        Col::Net => match p.net {
-            Some(n) => right(
+        Col::Memory => {
+            let v = p.raw.private_ws as f32;
+            let total = mem_total.max(1) as f32;
+            number(
                 ui,
-                fmt::bits(n.rate()),
-                theme::heat(ui, n.rate() as f32 / (5.0 * 1024.0 * 1024.0)),
-            ),
-            None => right(ui, dash.into(), None),
+                fmt::bytes(p.raw.private_ws),
+                v / lead.mem,
+                level(v / total, 0.10, 0.25, 0.0),
+                sel,
+            )
+        }
+        Col::Disk => {
+            let v = p.io_rate as f32;
+            number(
+                ui,
+                fmt::rate(p.io_rate),
+                v / lead.disk,
+                level(v, 50.0 * MB, 200.0 * MB, 0.05 * MB),
+                sel,
+            )
+        }
+        Col::Net => match p.net {
+            Some(n) => {
+                let v = n.rate() as f32;
+                // 50 и 200 Мбит/с
+                number(
+                    ui,
+                    fmt::bits(n.rate()),
+                    v / lead.net,
+                    level(v, 6.25e6, 25e6, 6250.0),
+                    sel,
+                )
+            }
+            None => number(ui, dash.into(), 0.0, Level::Zero, sel),
         },
-        Col::Publisher => text(ui, p.info.company().unwrap_or(dash)),
-        Col::Description => text(ui, p.info.description().unwrap_or(dash)),
-        Col::Ppid => right(
+        Col::Publisher => plain(ui, p.info.company().unwrap_or(dash), t.text),
+        Col::Description => plain(ui, p.info.description().unwrap_or(dash), t.text),
+        Col::Ppid => right_plain(
             ui,
             if p.raw.pid <= 4 {
                 dash.into()
             } else {
                 p.raw.ppid.to_string()
             },
-            None,
         ),
-        Col::User => text(ui, p.info.user.as_deref().unwrap_or(dash)),
-        Col::Threads => right(ui, p.raw.threads.to_string(), None),
-        Col::Handles => right(ui, fmt::num(p.raw.handles as u64), None),
-        Col::Bits => text(
+        Col::User => plain(ui, p.info.user.as_deref().unwrap_or(dash), t.text),
+        Col::Threads => right_plain(ui, p.raw.threads.to_string()),
+        Col::Handles => right_plain(ui, fmt::num(p.raw.handles as u64)),
+        Col::Bits => plain(
             ui,
             match p.info.is_32bit {
                 Some(true) => "32 бит",
                 Some(false) => "64 бит",
                 None => dash,
             },
+            t.text,
         ),
-        Col::Elevated => text(
+        Col::Elevated => plain(
             ui,
             match p.info.elevated {
                 Some(true) => "Да",
                 Some(false) => "Нет",
                 None => dash,
             },
+            t.text,
         ),
-        Col::Session => right(ui, p.raw.session.to_string(), None),
-        Col::StartTime => text(ui, &radon_core::util::format_local_time(p.raw.create_time)),
-        Col::Path => text(ui, p.info.path.as_deref().unwrap_or(dash)),
+        Col::Session => right_plain(ui, p.raw.session.to_string()),
+        Col::StartTime => plain(ui, &radon_core::util::format_local_time(p.raw.create_time), t.text),
+        Col::Path => plain(ui, p.info.path.as_deref().unwrap_or(dash), t.weak),
     }
 }
 
-fn columns_menu(ui: &mut egui::Ui, cols: &[Col], acts: &mut Vec<Act>) {
-    ui.label(RichText::new("Столбцы").weak());
+pub fn columns_menu(ui: &mut egui::Ui, cols: &[Col], acts: &mut Vec<Act>) {
+    ui.label(
+        RichText::new("Столбцы · порядок меняется перетаскиванием заголовка")
+            .size(12.0)
+            .weak(),
+    );
     for c in Col::ALL {
         let mut on = cols.contains(&c);
         let enabled = c != Col::Name;
@@ -603,10 +812,6 @@ fn columns_menu(ui: &mut egui::Ui, cols: &[Col], acts: &mut Vec<Act>) {
             acts.push(Act::ToggleColumn(c));
         }
     }
-}
-
-pub fn columns_button(ui: &mut egui::Ui, cols: &[Col], acts: &mut Vec<Act>) {
-    ui.menu_button("Столбцы", |ui| columns_menu(ui, cols, acts));
 }
 
 pub fn process_menu(ui: &mut egui::Ui, p: &Proc, acts: &mut Vec<Act>) {

@@ -1,0 +1,176 @@
+//! Значки интерфейса из макета: линии 1,5 px в сетке 16×16, рисуются векторно.
+//! Ни картинок, ни шрифтов значков — ничего не грузится с диска.
+
+use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Glyph {
+    Apps,
+    Processes,
+    Services,
+    Startup,
+    Health,
+    Search,
+    Columns,
+    Refresh,
+    Pause,
+    Play,
+    Gear,
+    Shield,
+    ChevronRight,
+    ChevronDown,
+    SortDown,
+    SortUp,
+}
+
+/// Рисует значок в квадрате `rect` (масштаб от сетки 16×16).
+pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
+    let s = rect.width() / 16.0;
+    let o = rect.min;
+    let at = |x: f32, y: f32| pos2(o.x + x * s, o.y + y * s);
+    let st = |w: f32| Stroke::new(w * s, color);
+    let line = |pts: &[(f32, f32)], w: f32| {
+        p.add(Shape::line(pts.iter().map(|&(x, y)| at(x, y)).collect(), st(w)));
+    };
+    let arc = |cx: f32, cy: f32, r: f32, a0: f32, a1: f32, w: f32| {
+        let n = (((a1 - a0).abs() / 10.0).ceil() as usize).max(4);
+        let pts: Vec<Pos2> = (0..=n)
+            .map(|i| {
+                let a = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
+                at(cx + r * a.cos(), cy + r * a.sin())
+            })
+            .collect();
+        p.add(Shape::line(pts, st(w)));
+    };
+    let rect_stroke = |x0: f32, y0: f32, x1: f32, y1: f32, w: f32| {
+        p.rect_stroke(
+            Rect::from_min_max(at(x0, y0), at(x1, y1)),
+            1.0 * s,
+            st(w),
+            egui::StrokeKind::Middle,
+        );
+    };
+    match g {
+        Glyph::Apps => {
+            rect_stroke(1.75, 2.75, 14.25, 13.25, 1.5);
+            line(&[(1.75, 5.75), (14.25, 5.75)], 1.5);
+        }
+        Glyph::Processes => {
+            line(&[(1.5, 3.5), (8.5, 3.5)], 1.5);
+            line(&[(3.0, 5.5), (3.0, 12.5), (5.5, 12.5)], 1.5);
+            line(&[(3.0, 8.5), (5.5, 8.5)], 1.5);
+            line(&[(7.5, 8.5), (14.5, 8.5)], 1.5);
+            line(&[(7.5, 12.5), (14.5, 12.5)], 1.5);
+        }
+        Glyph::Services | Glyph::Gear => {
+            // Зубцы: 8 коротких толстых дуг по окружности r=5.
+            for k in 0..8 {
+                let c = k as f32 * 45.0;
+                arc(8.0, 8.0, 5.0, c - 11.25, c + 11.25, 2.6);
+            }
+            arc(8.0, 8.0, 4.0, 0.0, 360.0, 1.5);
+            arc(8.0, 8.0, 1.5, 0.0, 360.0, 1.5);
+        }
+        Glyph::Startup => {
+            // Спидометр: дуга сверху, стрелка и ось.
+            arc(8.0, 9.385, 6.0, 154.0, 386.0, 1.5);
+            line(&[(8.0, 9.6), (10.8, 5.2)], 1.5);
+            p.circle_filled(at(8.0, 9.8), 1.1 * s, color);
+        }
+        Glyph::Health => {
+            line(
+                &[
+                    (1.5, 8.5),
+                    (5.0, 8.5),
+                    (6.5, 4.5),
+                    (9.5, 12.0),
+                    (11.0, 8.5),
+                    (14.5, 8.5),
+                ],
+                1.5,
+            );
+        }
+        Glyph::Search => {
+            arc(7.0, 7.0, 4.25, 0.0, 360.0, 1.5);
+            line(&[(10.2, 10.2), (14.0, 14.0)], 1.5);
+        }
+        Glyph::Columns => {
+            rect_stroke(1.75, 2.75, 14.25, 13.25, 1.5);
+            line(&[(6.0, 2.75), (6.0, 13.25)], 1.5);
+            line(&[(10.0, 2.75), (10.0, 13.25)], 1.5);
+        }
+        Glyph::Refresh => {
+            arc(8.0, 8.0, 5.0, 0.0, 313.0, 1.5);
+            line(&[(13.2, 2.2), (13.2, 5.1), (10.3, 5.1)], 1.5);
+        }
+        Glyph::Pause => {
+            line(&[(5.5, 3.5), (5.5, 12.5)], 2.0);
+            line(&[(10.5, 3.5), (10.5, 12.5)], 2.0);
+        }
+        Glyph::Play => {
+            p.add(Shape::convex_polygon(
+                vec![at(5.0, 3.5), at(12.5, 8.0), at(5.0, 12.5)],
+                Color32::TRANSPARENT,
+                st(1.5),
+            ));
+        }
+        Glyph::Shield => {
+            let pts = [
+                (8.0, 1.75),
+                (13.5, 3.5),
+                (13.5, 7.5),
+                (12.7, 10.4),
+                (10.7, 12.8),
+                (8.0, 14.4),
+                (5.3, 12.8),
+                (3.3, 10.4),
+                (2.5, 7.5),
+                (2.5, 3.5),
+                (8.0, 1.75),
+            ];
+            line(&pts, 1.5);
+        }
+        Glyph::ChevronRight => line(&[(6.0, 4.0), (10.0, 8.0), (6.0, 12.0)], 1.5),
+        Glyph::ChevronDown => line(&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)], 1.5),
+        Glyph::SortDown => {
+            p.add(Shape::convex_polygon(
+                vec![at(4.0, 6.0), at(12.0, 6.0), at(8.0, 11.0)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Glyph::SortUp => {
+            p.add(Shape::convex_polygon(
+                vec![at(4.0, 10.0), at(12.0, 10.0), at(8.0, 5.0)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+    }
+}
+
+/// Значок как виджет: занимает `size`×`size`.
+pub fn show(ui: &mut egui::Ui, g: Glyph, size: f32, color: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    paint(ui.painter(), rect, g, color);
+    resp
+}
+
+/// Логотип «Распад» в квадрате `rect`: кольцо и ядро цветом `fg`, частица — `accent`.
+pub fn logo(p: &Painter, rect: Rect, fg: Color32, accent: Color32) {
+    let px = rect.width() * p.ctx().pixels_per_point();
+    let g = crate::logo::shape_for(px.round() as u32);
+    let s = rect.width() / g.grid;
+    let at = |x: f32, y: f32| pos2(rect.min.x + x * s, rect.min.y + y * s);
+    let (a0, a1) = (crate::logo::GAP.1, crate::logo::GAP.0 + 360.0);
+    let n = 48;
+    let pts: Vec<Pos2> = (0..=n)
+        .map(|i| {
+            let a = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
+            at(g.cx + g.r * a.cos(), g.cy + g.r * a.sin())
+        })
+        .collect();
+    p.add(Shape::line(pts, Stroke::new(g.width * s, fg)));
+    p.circle_filled(at(g.cx, g.cy), g.nucleus * s, fg);
+    p.circle_filled(at(g.px, g.py), g.pr * s, accent);
+}
