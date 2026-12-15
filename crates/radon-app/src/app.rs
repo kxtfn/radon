@@ -1215,6 +1215,12 @@ impl RadonApp {
                         .color(t.text),
                 );
             });
+            if let Some(g) = crate::renderer::graphics() {
+                Self::settings_row(ui, l("Graphics", "Графика"), |ui| {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(g).size(size::TEXT).color(t.text));
+                });
+            }
         });
     }
 }
