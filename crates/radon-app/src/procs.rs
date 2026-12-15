@@ -1,5 +1,6 @@
 //! Раздел «Процессы»: таблица (список или дерево), сортировка, поиск, контекстное меню.
 
+use crate::i18n::l;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
@@ -63,37 +64,47 @@ impl Col {
 
     pub fn title(self) -> &'static str {
         match self {
-            Col::Name => "Имя",
+            Col::Name => l("Name", "Имя"),
             Col::Pid => "PID",
-            Col::Status => "Состояние",
-            Col::Cpu => "ЦП",
-            Col::Gpu => "ГП",
-            Col::Memory => "Память",
-            Col::Disk => "Диск",
-            Col::Net => "Сеть",
-            Col::Publisher => "Издатель",
-            Col::Description => "Описание",
-            Col::Ppid => "Родитель",
-            Col::User => "Пользователь",
-            Col::Threads => "Потоки",
-            Col::Handles => "Дескрипторы",
-            Col::Bits => "Разрядность",
-            Col::Elevated => "Повышен",
-            Col::Session => "Сеанс",
-            Col::StartTime => "Запущен",
-            Col::Path => "Путь",
+            Col::Status => l("Status", "Состояние"),
+            Col::Cpu => l("CPU", "ЦП"),
+            Col::Gpu => l("GPU", "ГП"),
+            Col::Memory => l("Memory", "Память"),
+            Col::Disk => l("Disk", "Диск"),
+            Col::Net => l("Network", "Сеть"),
+            Col::Publisher => l("Publisher", "Издатель"),
+            Col::Description => l("Description", "Описание"),
+            Col::Ppid => l("Parent PID", "Родитель"),
+            Col::User => l("User", "Пользователь"),
+            Col::Threads => l("Threads", "Потоки"),
+            Col::Handles => l("Handles", "Дескрипторы"),
+            Col::Bits => l("Architecture", "Разрядность"),
+            Col::Elevated => l("Elevated", "Повышен"),
+            Col::Session => l("Session", "Сеанс"),
+            Col::StartTime => l("Started", "Запущен"),
+            Col::Path => l("Path", "Путь"),
         }
     }
 
     pub fn hint(self) -> Option<&'static str> {
         match self {
-            Col::Memory => Some("Частный рабочий набор: память, которую занимает только этот процесс"),
-            Col::Disk => Some("Чтение и запись файлов, включая файловый кэш"),
-            Col::Net => Some("Отправка + приём по сети. Видно только с правами администратора"),
-            Col::Cpu => Some("Доля всех логических процессоров"),
-            Col::Gpu => {
-                Some("Видеокарта: самая высокая нагрузка процесса на один из её блоков (3D, видео, копирование)")
-            }
+            Col::Memory => Some(l(
+                "Private working set: memory used by this process alone",
+                "Частный рабочий набор: память, которую занимает только этот процесс",
+            )),
+            Col::Disk => Some(l(
+                "File reads and writes, including the file cache",
+                "Чтение и запись файлов, включая файловый кэш",
+            )),
+            Col::Net => Some(l(
+                "Network send + receive. Visible only as administrator",
+                "Отправка + приём по сети. Видно только с правами администратора",
+            )),
+            Col::Cpu => Some(l("Share of all logical processors", "Доля всех логических процессоров")),
+            Col::Gpu => Some(l(
+                "Graphics card: the process's highest load on any one of its engines (3D, video, copy)",
+                "Видеокарта: самая высокая нагрузка процесса на один из её блоков (3D, видео, копирование)",
+            )),
             _ => None,
         }
     }
@@ -521,7 +532,7 @@ fn compare(a: &Proc, b: &Proc, c: Col) -> Ordering {
 
 pub fn display_name(p: &Proc) -> &str {
     match p.raw.pid {
-        0 => "Бездействие системы",
+        0 => l("System Idle Process", "Бездействие системы"),
         _ => &p.raw.name,
     }
 }
@@ -705,9 +716,9 @@ fn cell(
         Col::Pid => right_plain(ui, p.raw.pid.to_string()),
         Col::Status => {
             if p.raw.suspended {
-                plain(ui, "Приостановлен", t.amber);
+                plain(ui, l("Suspended", "Приостановлен"), t.amber);
             } else {
-                plain(ui, "Выполняется", t.weak);
+                plain(ui, l("Running", "Выполняется"), t.weak);
             }
         }
         Col::Cpu => number(
@@ -775,8 +786,8 @@ fn cell(
         Col::Bits => plain(
             ui,
             match p.info.is_32bit {
-                Some(true) => "32 бит",
-                Some(false) => "64 бит",
+                Some(true) => l("32-bit", "32 бит"),
+                Some(false) => l("64-bit", "64 бит"),
                 None => dash,
             },
             t.text,
@@ -784,23 +795,26 @@ fn cell(
         Col::Elevated => plain(
             ui,
             match p.info.elevated {
-                Some(true) => "Да",
-                Some(false) => "Нет",
+                Some(true) => l("Yes", "Да"),
+                Some(false) => l("No", "Нет"),
                 None => dash,
             },
             t.text,
         ),
         Col::Session => right_plain(ui, p.raw.session.to_string()),
-        Col::StartTime => plain(ui, &radon_core::util::format_local_time(p.raw.create_time), t.text),
+        Col::StartTime => plain(ui, &fmt::datetime(p.raw.create_time), t.text),
         Col::Path => plain(ui, p.info.path.as_deref().unwrap_or(dash), t.weak),
     }
 }
 
 pub fn columns_menu(ui: &mut egui::Ui, cols: &[Col], acts: &mut Vec<Act>) {
     ui.label(
-        RichText::new("Столбцы · порядок меняется перетаскиванием заголовка")
-            .size(12.0)
-            .weak(),
+        RichText::new(l(
+            "Columns · drag a header to reorder",
+            "Столбцы · порядок меняется перетаскиванием заголовка",
+        ))
+        .size(12.0)
+        .weak(),
     );
     for c in Col::ALL {
         let mut on = cols.contains(&c);
@@ -818,30 +832,30 @@ pub fn process_menu(ui: &mut egui::Ui, p: &Proc, acts: &mut Vec<Act>) {
     let key = p.key();
     ui.label(RichText::new(format!("{} · PID {}", display_name(p), p.raw.pid)).weak());
     ui.separator();
-    if ui.button("Завершить процесс").clicked() {
+    if ui.button(l("End process", "Завершить процесс")).clicked() {
         acts.push(Act::Kill(key));
         ui.close();
     }
-    if ui.button("Завершить дерево процессов").clicked() {
+    if ui.button(l("End process tree", "Завершить дерево процессов")).clicked() {
         acts.push(Act::KillTree(key));
         ui.close();
     }
     let susp = p.raw.suspended;
     if ui
         .button(if susp {
-            "Возобновить"
+            l("Resume", "Возобновить")
         } else {
-            "Приостановить"
+            l("Suspend", "Приостановить")
         })
         .clicked()
     {
         acts.push(Act::Suspend(p.raw.pid, susp));
         ui.close();
     }
-    ui.menu_button("Приоритет", |ui| {
+    ui.menu_button(l("Priority", "Приоритет"), |ui| {
         let cur = priority_from_base(p.raw.base_priority);
         for &(class, name) in radon_core::actions::PRIORITIES {
-            if ui.radio(cur == Some(class), name).clicked() {
+            if ui.radio(cur == Some(class), crate::i18n::core(name)).clicked() {
                 acts.push(Act::Priority(p.raw.pid, class));
                 ui.close();
             }
@@ -851,21 +865,30 @@ pub fn process_menu(ui: &mut egui::Ui, p: &Proc, acts: &mut Vec<Act>) {
     let path = p.info.path.clone();
     let has = path.is_some();
     if ui
-        .add_enabled(has, egui::Button::new("Открыть расположение файла"))
+        .add_enabled(
+            has,
+            egui::Button::new(l("Open file location", "Открыть расположение файла")),
+        )
         .clicked()
     {
         acts.push(Act::OpenLocation(path.clone().unwrap()));
         ui.close();
     }
-    if ui.add_enabled(has, egui::Button::new("Свойства файла")).clicked() {
+    if ui
+        .add_enabled(has, egui::Button::new(l("File properties", "Свойства файла")))
+        .clicked()
+    {
         acts.push(Act::Properties(path.clone().unwrap()));
         ui.close();
     }
-    if ui.add_enabled(has, egui::Button::new("Копировать путь")).clicked() {
+    if ui
+        .add_enabled(has, egui::Button::new(l("Copy path", "Копировать путь")))
+        .clicked()
+    {
         acts.push(Act::Copy(path.clone().unwrap()));
         ui.close();
     }
-    if ui.button("Найти в интернете").clicked() {
+    if ui.button(l("Search online", "Найти в интернете")).clicked() {
         acts.push(Act::Search(p.raw.name.clone()));
         ui.close();
     }

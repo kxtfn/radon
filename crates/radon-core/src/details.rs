@@ -76,7 +76,7 @@ impl DetailsWorker {
                     }
                 }
             })
-            .expect("поток подробностей");
+            .expect("details thread");
         Self { tx, rx }
     }
 
@@ -161,7 +161,7 @@ fn command_line(h: &Handle) -> Result<String, String> {
         }
         return Err(err_text(&windows::core::Error::from_hresult(st.to_hresult())));
     }
-    Err("слишком длинная командная строка".into())
+    Err("command line is too long".into())
 }
 
 /// Рабочая папка: читается из PEB → RTL_USER_PROCESS_PARAMETERS.CurrentDirectory.
@@ -180,7 +180,7 @@ fn current_dir(h: &Handle) -> Result<String, String> {
         .map_err(|e| err_text(&e))?;
         let peb = pbi.PebBaseAddress as usize;
         if peb == 0 {
-            return Err("нет PEB".into());
+            return Err("no PEB".into());
         }
         let params: usize = read(h, peb + 0x20)?;
         let us: UnicodeString = read(h, params + 0x38)?;
@@ -217,7 +217,7 @@ unsafe fn read<T>(h: &Handle, addr: usize) -> Result<T, String> {
 
 fn modules(pid: u32) -> Result<Vec<Module>, String> {
     if pid == 0 || pid == 4 {
-        return Err("Это не обычный процесс: у ядра нет модулей пользовательского режима".into());
+        return Err("Not a regular process: the kernel has no user-mode modules".into());
     }
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid).map_err(|e| err_text(&e))?;

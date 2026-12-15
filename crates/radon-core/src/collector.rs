@@ -167,7 +167,7 @@ impl Collector {
                     }
                 }
             })
-            .expect("поток сбора");
+            .expect("collector thread");
         Self { tx, rx, flags }
     }
 

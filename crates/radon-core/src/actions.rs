@@ -58,12 +58,12 @@ pub fn suspend(pid: u32, resume: bool) -> ActionResult {
 
 /// Классы приоритета: (значение, название).
 pub const PRIORITIES: &[(u32, &str)] = &[
-    (0x100, "Реального времени"),
-    (0x80, "Высокий"),
-    (0x8000, "Выше среднего"),
-    (0x20, "Обычный"),
-    (0x4000, "Ниже среднего"),
-    (0x40, "Низкий"),
+    (0x100, "Realtime"),
+    (0x80, "High"),
+    (0x8000, "Above normal"),
+    (0x20, "Normal"),
+    (0x4000, "Below normal"),
+    (0x40, "Low"),
 ];
 
 pub fn priority_name(class: u32) -> &'static str {
@@ -120,7 +120,7 @@ fn shell_open(file: &str, args: Option<&str>, verb: &str) -> ActionResult {
     if r.0 as isize > 32 {
         Ok(())
     } else {
-        Err(format!("ShellExecute: код {}", r.0 as isize))
+        Err(format!("ShellExecute: code {}", r.0 as isize))
     }
 }
 
@@ -208,9 +208,7 @@ pub fn open_real_taskmgr(elevated: bool) -> ActionResult {
         return shell_open("taskmgr.exe", None, "open");
     }
     if !elevated {
-        return Err(
-            "Замена включена: чтобы открыть стандартный диспетчер, перезапустите Radon от администратора".into(),
-        );
+        return Err("Replacement is on: restart Radon as administrator to open the standard Task Manager".into());
     }
     unsafe {
         let mut sysdir = [0u16; 260];

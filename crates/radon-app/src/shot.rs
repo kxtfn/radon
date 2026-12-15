@@ -3,7 +3,7 @@
 //! `RADON_SHOT=файл.bmp` — открыть окно за пределами экрана, дождаться данных,
 //! сохранить кадр в BMP и закрыться. Дополнительно:
 //! `RADON_SHOT_SELECT=имя.exe` — выбрать процесс, `RADON_SHOT_TAB=origin|resources|modules|network`,
-//! `RADON_SHOT_THEME=dark|light`, `RADON_SHOT_SECTION=services`.
+//! `RADON_SHOT_THEME=dark|light`, `RADON_SHOT_SECTION=services`, `RADON_SHOT_LANG=ru|en`.
 //! Настройки пользователя в этом режиме не сохраняются, «одна копия» не проверяется.
 
 use std::path::PathBuf;
@@ -19,6 +19,9 @@ pub struct Shot {
     pub tab: Option<String>,
     pub theme: Option<String>,
     pub section: Option<String>,
+    pub lang: Option<String>,
+    /// Сколько секунд работать до снимка (для поиска утечек), по умолчанию 4,5
+    hold: f32,
     start: Instant,
     stage: u8,
     done: Arc<AtomicBool>,
@@ -34,6 +37,8 @@ impl Shot {
             tab: var("RADON_SHOT_TAB"),
             theme: var("RADON_SHOT_THEME"),
             section: var("RADON_SHOT_SECTION"),
+            lang: var("RADON_SHOT_LANG"),
+            hold: var("RADON_SHOT_HOLD").and_then(|v| v.parse().ok()).unwrap_or(4.5),
             start: Instant::now(),
             stage: 0,
             done: Arc::new(AtomicBool::new(false)),
@@ -46,14 +51,22 @@ impl Shot {
 
     /// Возвращает true, когда пора выбрать процесс и вкладку (один раз).
     pub fn step(&mut self, ctx: &egui::Context) -> bool {
-        ctx.request_repaint_after(Duration::from_millis(100));
+        if self.stage < 2 && self.hold <= 5.0 {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if std::env::var_os("RADON_SHOT_SPIN").is_some() {
+            // Непрерывная перерисовка — как при движении мыши над окном.
+            ctx.request_repaint();
+        } else {
+            // Долгий прогон — как в обычной работе: перерисовка только по данным.
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
         let t = self.start.elapsed();
         match self.stage {
             0 if t >= Duration::from_millis(1500) => {
                 self.stage = 1;
                 return true;
             }
-            1 if t >= Duration::from_millis(4500) => {
+            1 if t >= Duration::from_secs_f32(self.hold) => {
                 self.stage = 2;
                 let path = self.path.clone();
                 let done = self.done.clone();

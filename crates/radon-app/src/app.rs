@@ -1,5 +1,7 @@
 //! Каркас окна: боковое меню, строка состояния, разделы, подтверждения, горячие клавиши.
 
+use crate::i18n::l;
+use crate::lf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -39,11 +41,11 @@ impl Section {
     ];
     fn title(self) -> &'static str {
         match self {
-            Section::Apps => "Приложения",
-            Section::Processes => "Процессы",
-            Section::Services => "Службы",
-            Section::Startup => "Автозагрузка",
-            Section::System => "Состояние ПК",
+            Section::Apps => l("Apps", "Приложения"),
+            Section::Processes => l("Processes", "Процессы"),
+            Section::Services => l("Services", "Службы"),
+            Section::Startup => l("Startup", "Автозагрузка"),
+            Section::System => l("System", "Состояние ПК"),
         }
     }
     fn icon(self) -> Glyph {
@@ -57,10 +59,22 @@ impl Section {
     }
     fn planned(self) -> &'static str {
         match self {
-            Section::Apps => "Раздел появится на этапе 3: программы с окнами и их дочерние процессы.",
-            Section::Services => "Раздел появится на этапах 4–5: все службы Windows с объяснениями.",
-            Section::Startup => "Раздел появится на этапе 6: всё, что запускается вместе с Windows.",
-            Section::System => "Раздел появится на этапе 7: нагрузка, температуры и компоненты ПК.",
+            Section::Apps => l(
+                "Coming in stage 3: programs with windows and their child processes.",
+                "Раздел появится на этапе 3: программы с окнами и их дочерние процессы.",
+            ),
+            Section::Services => l(
+                "Coming in stages 4–5: every Windows service, explained.",
+                "Раздел появится на этапах 4–5: все службы Windows с объяснениями.",
+            ),
+            Section::Startup => l(
+                "Coming in stage 6: everything that starts with Windows.",
+                "Раздел появится на этапе 6: всё, что запускается вместе с Windows.",
+            ),
+            Section::System => l(
+                "Coming in stage 7: load, temperatures and hardware.",
+                "Раздел появится на этапе 7: нагрузка, температуры и компоненты ПК.",
+            ),
             Section::Processes => "",
         }
     }
@@ -196,7 +210,7 @@ impl RadonApp {
             Ok(()) => {
                 self.collector.send(Cmd::RefreshNow);
             }
-            Err(e) => self.toast(format!("{what}: {e}")),
+            Err(e) => self.toast(format!("{what}: {}", crate::i18n::core(&e))),
         }
     }
 
@@ -249,33 +263,33 @@ impl RadonApp {
                     let r = actions::suspend(pid, resume);
                     self.result(
                         if resume {
-                            "Не удалось возобновить"
+                            l("Could not resume", "Не удалось возобновить")
                         } else {
-                            "Не удалось приостановить"
+                            l("Could not suspend", "Не удалось приостановить")
                         },
                         r,
                     );
                 }
                 Act::Priority(pid, class) => {
                     let r = actions::set_priority(pid, class);
-                    self.result("Не удалось сменить приоритет", r);
+                    self.result(l("Could not change priority", "Не удалось сменить приоритет"), r);
                     self.request_details();
                 }
                 Act::OpenLocation(p) => {
                     let r = actions::open_location(&p);
-                    self.result("Не удалось открыть расположение", r);
+                    self.result(l("Could not open the location", "Не удалось открыть расположение"), r);
                 }
                 Act::Properties(p) => {
                     let r = actions::file_properties(&p);
-                    self.result("Не удалось открыть свойства", r);
+                    self.result(l("Could not open properties", "Не удалось открыть свойства"), r);
                 }
                 Act::Copy(s) => {
                     ctx.copy_text(s);
-                    self.toast("Скопировано");
+                    self.toast(l("Copied", "Скопировано"));
                 }
                 Act::Search(q) => {
                     let r = actions::search_web(&q);
-                    self.result("Не удалось открыть браузер", r);
+                    self.result(l("Could not open the browser", "Не удалось открыть браузер"), r);
                 }
                 Act::SortBy(c) => {
                     if self.settings.sort == c {
@@ -314,7 +328,11 @@ impl RadonApp {
                 Act::ToggleNode(k) => self.view.toggle(k),
                 Act::RestartAdmin => match actions::restart_as_admin() {
                     Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                    Err(e) => self.toast(format!("Не удалось перезапустить: {e}")),
+                    Err(e) => self.toast(lf!(
+                        "Could not restart: {}",
+                        "Не удалось перезапустить: {}",
+                        crate::i18n::core(&e)
+                    )),
                 },
                 Act::MoveColumn(c, to) => {
                     let cols = &mut self.settings.columns;
@@ -343,7 +361,7 @@ impl RadonApp {
         if errors.is_empty() {
             self.collector.send(Cmd::RefreshNow);
         } else {
-            self.toast(format!("Не удалось завершить: {}", errors.join("; ")));
+            self.toast(lf!("Could not end: {}", "Не удалось завершить: {}", errors.join("; ")));
         }
     }
 
@@ -403,6 +421,11 @@ impl RadonApp {
 
     /// Режим снимка: выбрать процесс, вкладку, раздел и тему из переменных окружения.
     fn shot_setup(&mut self, ctx: &egui::Context, sh: &crate::shot::Shot) {
+        match sh.lang.as_deref() {
+            Some("ru") => crate::i18n::set(crate::i18n::Language::Russian),
+            Some("en") => crate::i18n::set(crate::i18n::Language::English),
+            _ => {}
+        }
         match sh.theme.as_deref() {
             Some("dark") => ctx.set_theme(egui::ThemePreference::Dark),
             Some("light") => ctx.set_theme(egui::ThemePreference::Light),
@@ -496,13 +519,13 @@ impl RadonApp {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             Self::status_item(ui, |ui| {
-                ui.label(weak("ЦП"));
+                ui.label(weak(l("CPU", "ЦП")));
                 ui.label(val(fmt::pct(s.cpu_total)));
                 widgets::meter(ui, s.cpu_total / 100.0);
             });
             if let Some(g) = s.gpu_total {
                 Self::status_item(ui, |ui| {
-                    ui.label(weak("ГП"));
+                    ui.label(weak(l("GPU", "ГП")));
                     ui.label(val(fmt::pct(g)));
                     widgets::meter(ui, g / 100.0);
                 });
@@ -513,8 +536,9 @@ impl RadonApp {
                 0.0
             };
             Self::status_item(ui, |ui| {
-                ui.label(weak("Память"));
-                ui.label(val(format!(
+                ui.label(weak(l("Memory", "Память")));
+                ui.label(val(lf!(
+                    "{} of {} ({:.0}%)",
                     "{} из {} ({:.0} %)",
                     fmt::bytes(s.mem_used),
                     fmt::bytes(s.mem_total),
@@ -523,16 +547,20 @@ impl RadonApp {
                 widgets::meter(ui, frac);
             });
             Self::status_item(ui, |ui| {
-                ui.label(weak("Процессов:"));
+                ui.label(weak(l("Processes:", "Процессов:")));
                 ui.label(val(s.procs.len().to_string()));
             });
             Self::status_item(ui, |ui| {
-                ui.label(weak("Потоков:"));
+                ui.label(weak(l("Threads:", "Потоков:")));
                 ui.label(val(fmt::num(s.threads_total)));
             });
             if self.paused {
                 Self::status_item(ui, |ui| {
-                    ui.label(RichText::new("Обновление на паузе").size(12.0).color(t.amber));
+                    ui.label(
+                        RichText::new(l("Updates paused", "Обновление на паузе"))
+                            .size(12.0)
+                            .color(t.amber),
+                    );
                 });
             }
             if let Some((msg, at)) = &self.toast
@@ -547,24 +575,31 @@ impl RadonApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(12.0);
                 if self.elevated {
-                    ui.label(val("Администратор".into()));
+                    ui.label(val(l("Administrator", "Администратор").into()));
                     glyphs::show(ui, Glyph::Shield, 14.0, t.weak);
                 } else {
                     let r = ui
                         .add(
                             egui::Label::new(
-                                RichText::new("Перезапустить от администратора")
+                                RichText::new(l("Restart as administrator", "Перезапустить от администратора"))
                                     .size(12.0)
                                     .color(t.accent),
                             )
                             .sense(egui::Sense::click()),
                         )
-                        .on_hover_text("Откроет пути, командные строки, трафик и действия для системных процессов");
+                        .on_hover_text(l(
+                            "Unlocks paths, command lines, traffic and actions for system processes",
+                            "Откроет пути, командные строки, трафик и действия для системных процессов",
+                        ));
                     glyphs::show(ui, Glyph::Shield, 14.0, t.weak);
                     if r.clicked() {
                         match actions::restart_as_admin() {
                             Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                            Err(e) => self.toast(format!("Не удалось перезапустить: {e}")),
+                            Err(e) => self.toast(lf!(
+                                "Could not restart: {}",
+                                "Не удалось перезапустить: {}",
+                                crate::i18n::core(&e)
+                            )),
                         }
                     }
                 }
@@ -604,9 +639,9 @@ impl RadonApp {
             egui::pos2(rect.right() - 12.0 - kbd_w, rect.bottom() - 1.0),
         );
         let hint = if width < 230.0 {
-            "Поиск"
+            l("Search", "Поиск")
         } else {
-            "Поиск: имя, PID или путь"
+            l("Search: name, PID or path", "Поиск: имя, PID или путь")
         };
         ui.put(
             edit_rect,
@@ -634,25 +669,34 @@ impl RadonApp {
                 // Правая группа занимает около 270 px, левые кнопки — около 210: поиск сужается по месту.
                 let width = (ui.available_width() - 500.0).clamp(140.0, 264.0);
                 self.search_field(ui, width);
-                if widgets::tool_button(ui, Some(Glyph::Processes), Some("Дерево"), self.settings.tree, false)
-                    .on_hover_text("Показать, какой процесс какой запустил")
-                    .clicked()
+                if widgets::tool_button(
+                    ui,
+                    Some(Glyph::Processes),
+                    Some(l("Tree", "Дерево")),
+                    self.settings.tree,
+                    false,
+                )
+                .on_hover_text(l(
+                    "Show which process started which",
+                    "Показать, какой процесс какой запустил",
+                ))
+                .clicked()
                 {
                     self.settings.tree = !self.settings.tree;
                 }
-                let cols = widgets::tool_button(ui, Some(Glyph::Columns), Some("Столбцы"), false, true);
+                let cols = widgets::tool_button(ui, Some(Glyph::Columns), Some(l("Columns", "Столбцы")), false, true);
                 egui::Popup::menu(&cols).show(|ui| procs::columns_menu(ui, &self.settings.columns, acts));
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let gear =
-                        widgets::tool_button(ui, Some(Glyph::Gear), None, false, false).on_hover_text("Настройки");
+                    let gear = widgets::tool_button(ui, Some(Glyph::Gear), None, false, false)
+                        .on_hover_text(l("Settings", "Настройки"));
                     egui::Popup::menu(&gear).width(300.0).show(|ui| self.settings_menu(ui));
                     let pause_glyph = if self.paused { Glyph::Play } else { Glyph::Pause };
                     if widgets::tool_button(ui, Some(pause_glyph), None, self.paused, false)
                         .on_hover_text(if self.paused {
-                            "Продолжить (Пробел)"
+                            l("Resume (Space)", "Продолжить (Пробел)")
                         } else {
-                            "Пауза (Пробел)"
+                            l("Pause (Space)", "Пауза (Пробел)")
                         })
                         .clicked()
                     {
@@ -660,7 +704,7 @@ impl RadonApp {
                     }
                     let iv = self.settings.interval_ms;
                     let ivb = widgets::tool_button(ui, Some(Glyph::Refresh), Some(&interval_name(iv)), false, true)
-                        .on_hover_text("Как часто обновлять данные");
+                        .on_hover_text(l("How often to refresh", "Как часто обновлять данные"));
                     egui::Popup::menu(&ivb).show(|ui| {
                         for ms in [500, 1000, 2000, 5000] {
                             ui.selectable_value(&mut self.settings.interval_ms, ms, interval_name(ms));
@@ -670,7 +714,7 @@ impl RadonApp {
                         self.collector
                             .send(Cmd::SetInterval(Duration::from_millis(self.settings.interval_ms)));
                     }
-                    ui.label(RichText::new("Обновление").size(12.0).color(t.weak));
+                    ui.label(RichText::new(l("Refresh", "Обновление")).size(12.0).color(t.weak));
                 });
             },
         );
@@ -678,11 +722,23 @@ impl RadonApp {
 
     fn settings_menu(&mut self, ui: &mut egui::Ui) {
         {
-            ui.label(RichText::new("Тема").weak());
+            ui.label(RichText::new("Language · Язык").weak());
+            let lang = self.settings.language;
+            ui.radio_value(&mut self.settings.language, crate::i18n::Language::English, "English");
+            ui.radio_value(&mut self.settings.language, crate::i18n::Language::Russian, "Русский");
+            if lang != self.settings.language {
+                crate::i18n::set(self.settings.language);
+            }
+            ui.separator();
+            ui.label(RichText::new(l("Theme", "Тема")).weak());
             let before = self.settings.theme;
-            ui.radio_value(&mut self.settings.theme, Theme::System, "Как в Windows");
-            ui.radio_value(&mut self.settings.theme, Theme::Light, "Светлая");
-            ui.radio_value(&mut self.settings.theme, Theme::Dark, "Тёмная");
+            ui.radio_value(
+                &mut self.settings.theme,
+                Theme::System,
+                l("Same as Windows", "Как в Windows"),
+            );
+            ui.radio_value(&mut self.settings.theme, Theme::Light, l("Light", "Светлая"));
+            ui.radio_value(&mut self.settings.theme, Theme::Dark, l("Dark", "Тёмная"));
             if before != self.settings.theme {
                 theme::apply(ui.ctx(), self.settings.theme);
             }
@@ -699,41 +755,75 @@ impl RadonApp {
             let r = ui
                 .add_enabled(
                     self.elevated,
-                    egui::Checkbox::new(&mut on, "Открывать Radon вместо диспетчера задач Windows"),
+                    egui::Checkbox::new(
+                        &mut on,
+                        l(
+                            "Open Radon instead of Windows Task Manager",
+                            "Открывать Radon вместо диспетчера задач Windows",
+                        ),
+                    ),
                 )
-                .on_hover_text("Ctrl+Shift+Esc, Ctrl+Alt+Del и меню панели задач будут открывать Radon")
-                .on_disabled_hover_text("Нужны права администратора: перезапустите Radon от администратора");
+                .on_hover_text(l(
+                    "Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu will open Radon",
+                    "Ctrl+Shift+Esc, Ctrl+Alt+Del и меню панели задач будут открывать Radon",
+                ))
+                .on_disabled_hover_text(l(
+                    "Needs administrator rights: restart Radon as administrator",
+                    "Нужны права администратора: перезапустите Radon от администратора",
+                ));
             if r.clicked() {
                 match actions::set_taskmgr_replacement(on) {
                     Ok(()) => {
                         self.replaced = actions::taskmgr_replacement();
                         self.toast(if on {
-                            "Готово: Ctrl+Shift+Esc теперь открывает Radon. Не перемещайте radon.exe"
+                            l(
+                                "Done: Ctrl+Shift+Esc now opens Radon. Don't move radon.exe",
+                                "Готово: Ctrl+Shift+Esc теперь открывает Radon. Не перемещайте radon.exe",
+                            )
                         } else {
-                            "Стандартный диспетчер задач возвращён"
+                            l("Windows Task Manager restored", "Стандартный диспетчер задач возвращён")
                         });
                     }
-                    Err(e) => self.toast(format!("Не удалось изменить: {e}")),
+                    Err(e) => self.toast(lf!(
+                        "Could not change: {}",
+                        "Не удалось изменить: {}",
+                        crate::i18n::core(&e)
+                    )),
                 }
             }
             if let Some(v) = &self.replaced
                 && !ours
             {
                 ui.label(
-                    RichText::new(format!("Сейчас диспетчер заменён на: {v}"))
-                        .small()
-                        .color(theme::warn(ui)),
+                    RichText::new(lf!(
+                        "Task Manager is currently replaced by: {v}",
+                        "Сейчас диспетчер заменён на: {v}"
+                    ))
+                    .small()
+                    .color(theme::warn(ui)),
                 );
             }
             ui.separator();
-            ui.checkbox(&mut self.settings.reverse_dns, "Определять имена узлов в соединениях")
-                .on_hover_text("Обратный DNS для адресов на вкладке «Сеть». Это единственный сетевой запрос Radon");
+            ui.checkbox(
+                &mut self.settings.reverse_dns,
+                l(
+                    "Resolve host names of connections",
+                    "Определять имена узлов в соединениях",
+                ),
+            )
+            .on_hover_text(l(
+                "Reverse DNS for addresses on the Network tab. This is the only network request Radon makes",
+                "Обратный DNS для адресов на вкладке «Сеть». Это единственный сетевой запрос Radon",
+            ));
             if !self.settings.reverse_dns {
                 self.dns = None;
             }
-            if ui.button("Открыть стандартный диспетчер задач").clicked() {
+            if ui
+                .button(l("Open Windows Task Manager", "Открыть стандартный диспетчер задач"))
+                .clicked()
+            {
                 let r = actions::open_real_taskmgr(self.elevated);
-                self.result("Не удалось открыть", r);
+                self.result(l("Could not open", "Не удалось открыть"), r);
                 ui.close();
             }
         }
@@ -742,8 +832,8 @@ impl RadonApp {
 
 fn interval_name(ms: u64) -> String {
     match ms {
-        500 => "0,5 с".into(),
-        x => format!("{} с", x / 1000),
+        500 => l("0.5 s", "0,5 с").into(),
+        x => lf!("{} s", "{} с", x / 1000),
     }
 }
 
@@ -850,28 +940,28 @@ impl eframe::App for RadonApp {
             let m = egui::Modal::new(egui::Id::unique("confirm")).show(&ctx, |ui| {
                 ui.set_max_width(420.0);
                 let title = if c.tree {
-                    format!("Завершить «{}» и все дочерние процессы ({})?", c.name, c.count)
+                    lf!("End “{}” and all its child processes ({})?", "Завершить «{}» и все дочерние процессы ({})?", c.name, c.count)
                 } else {
-                    format!("Завершить «{}»?", c.name)
+                    lf!("End “{}”?", "Завершить «{}»?", c.name)
                 };
                 ui.label(RichText::new(title).strong());
                 ui.add_space(6.0);
                 if c.critical {
                     ui.label(
                         RichText::new(
-                            "Это критический процесс Windows. Его завершение вызовет синий экран и перезагрузку, несохранённые данные пропадут.",
+                            l("This is a critical Windows process. Ending it causes a blue screen and a restart; unsaved work will be lost.", "Это критический процесс Windows. Его завершение вызовет синий экран и перезагрузку, несохранённые данные пропадут."),
                         )
                         .color(theme::bad(ui)),
                     );
                 } else {
-                    ui.label("Несохранённые данные в этой программе будут потеряны.");
+                    ui.label(l("Unsaved work in this program will be lost.", "Несохранённые данные в этой программе будут потеряны."));
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Завершить").clicked() {
+                    if ui.button(l("End", "Завершить")).clicked() {
                         decision = Some(true);
                     }
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(l("Cancel", "Отмена")).clicked() {
                         decision = Some(false);
                     }
                 });

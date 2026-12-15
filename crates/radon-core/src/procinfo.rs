@@ -49,7 +49,7 @@ pub fn resolve(pid: u32) -> StaticInfo {
     let mut info = StaticInfo::default();
     if pid == 0 || pid == 4 {
         info.user = Some(system_account_name());
-        info.integrity = Some("Системный");
+        info.integrity = Some("System");
         return info;
     }
     let Ok(h) = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
@@ -129,12 +129,12 @@ unsafe fn token_integrity(tok: HANDLE) -> Option<&'static str> {
         *GetSidSubAuthority(sid, (count as u32).saturating_sub(1))
     };
     Some(match level {
-        0..0x1000 => "Ненадёжный",
-        0x1000..0x2000 => "Низкий",
-        0x2000..0x3000 => "Средний",
-        0x3000..0x4000 => "Высокий",
-        0x4000..0x5000 => "Системный",
-        _ => "Защищённый",
+        0..0x1000 => "Untrusted",
+        0x1000..0x2000 => "Low",
+        0x2000..0x3000 => "Medium",
+        0x3000..0x4000 => "High",
+        0x4000..0x5000 => "System",
+        _ => "Protected",
     })
 }
 

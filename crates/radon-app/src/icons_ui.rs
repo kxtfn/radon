@@ -53,7 +53,7 @@ impl Icons {
                     notify();
                 }
             })
-            .expect("поток иконок");
+            .expect("icons thread");
         Self {
             tx,
             rx,

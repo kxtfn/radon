@@ -1,5 +1,7 @@
 //! Правая панель: подробности о выбранном процессе.
 
+use crate::i18n::l;
+use crate::lf;
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use radon_core::collector::{Proc, Snapshot};
@@ -45,15 +47,15 @@ pub fn show(
             let (name, sub) = match p {
                 Some(p) => {
                     let state = if p.raw.suspended {
-                        "Приостановлен"
+                        l("Suspended", "Приостановлен")
                     } else {
-                        "Выполняется"
+                        l("Running", "Выполняется")
                     };
                     (display_name(p).to_string(), format!("PID {} · {state}", p.raw.pid))
                 }
                 None => (
-                    "Процесс завершён".to_string(),
-                    format!("PID {} больше не существует", key.0),
+                    l("Process has exited", "Процесс завершён").to_string(),
+                    lf!("PID {} no longer exists", "PID {} больше не существует", key.0),
                 ),
             };
             ui.add(egui::Label::new(RichText::new(name).font(theme::semibold(15.0)).color(t.text)).truncate());
@@ -65,11 +67,11 @@ pub fn show(
         ui,
         tab,
         &[
-            (Tab::General, "Общее"),
-            (Tab::Origin, "Происхождение"),
-            (Tab::Resources, "Ресурсы"),
-            (Tab::Modules, "Модули"),
-            (Tab::Network, "Сеть"),
+            (Tab::General, l("General", "Общее")),
+            (Tab::Origin, l("Origin", "Происхождение")),
+            (Tab::Resources, l("Resources", "Ресурсы")),
+            (Tab::Modules, l("Modules", "Модули")),
+            (Tab::Network, l("Network", "Сеть")),
         ],
     );
 
@@ -92,7 +94,7 @@ pub fn show(
                 Tab::Origin => match p {
                     Some(p) => origin(ui, snap, p, acts),
                     None => {
-                        ui.label("Процесс уже завершился.");
+                        ui.label(l("The process has already exited.", "Процесс уже завершился."));
                     }
                 },
                 Tab::Resources => resources(ui, p, det),
@@ -119,24 +121,29 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
 
     match &path {
         Some(path) => {
-            field(ui, "Путь", path.as_str());
+            field(ui, l("Path", "Путь"), path.as_str());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if widgets::tool_button(ui, None, Some("Открыть папку"), false, false).clicked() {
+                if widgets::tool_button(ui, None, Some(l("Open folder", "Открыть папку")), false, false).clicked()
+                {
                     acts.push(Act::OpenLocation(path.clone()));
                 }
-                if widgets::tool_button(ui, None, Some("Свойства"), false, false).clicked() {
+                if widgets::tool_button(ui, None, Some(l("Properties", "Свойства")), false, false).clicked() {
                     acts.push(Act::Properties(path.clone()));
                 }
-                if widgets::tool_button(ui, None, Some("Копировать"), false, false).clicked() {
+                if widgets::tool_button(ui, None, Some(l("Copy", "Копировать")), false, false).clicked() {
                     acts.push(Act::Copy(path.clone()));
                 }
             });
         }
         None => field(
             ui,
-            "Путь",
-            RichText::new("Нет доступа — нужны права администратора").color(t.weak),
+            l("Path", "Путь"),
+            RichText::new(l(
+                "No access: administrator rights required",
+                "Нет доступа — нужны права администратора",
+            ))
+            .color(t.weak),
         ),
     }
 
@@ -144,7 +151,7 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
         if loading {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Загрузка подробностей…").color(t.weak));
+                ui.label(RichText::new(l("Loading details…", "Загрузка подробностей…")).color(t.weak));
             });
         }
         return;
@@ -152,28 +159,35 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
 
     match &d.cmdline {
         Ok(c) if !c.is_empty() => {
-            let r = widgets::mono_box(ui, "Командная строка", c);
+            let r = widgets::mono_box(ui, l("Command line", "Командная строка"), c);
             r.context_menu(|ui| {
-                if ui.button("Копировать командную строку").clicked() {
+                if ui
+                    .button(l("Copy command line", "Копировать командную строку"))
+                    .clicked()
+                {
                     acts.push(Act::Copy(c.clone()));
                     ui.close();
                 }
             });
         }
-        Ok(_) => field(ui, "Командная строка", RichText::new("пустая").color(t.weak)),
+        Ok(_) => field(
+            ui,
+            l("Command line", "Командная строка"),
+            RichText::new(l("empty", "пустая")).color(t.weak),
+        ),
         Err(e) => field(
             ui,
-            "Командная строка",
-            RichText::new(format!("Нет доступа: {e}")).color(t.weak),
+            l("Command line", "Командная строка"),
+            RichText::new(lf!("No access: {}", "Нет доступа: {}", crate::i18n::core(e))).color(t.weak),
         ),
     }
     match &d.cwd {
-        Ok(c) if !c.is_empty() => field(ui, "Рабочая папка", c.as_str()),
+        Ok(c) if !c.is_empty() => field(ui, l("Working folder", "Рабочая папка"), c.as_str()),
         Ok(_) => {}
         Err(e) => field(
             ui,
-            "Рабочая папка",
-            RichText::new(format!("Нет доступа: {e}")).color(t.weak),
+            l("Working folder", "Рабочая папка"),
+            RichText::new(lf!("No access: {}", "Нет доступа: {}", crate::i18n::core(e))).color(t.weak),
         ),
     }
 
@@ -184,58 +198,77 @@ fn general(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>, loadi
     let dash = || "—".to_string();
     widgets::kv_row(
         ui,
-        "Описание",
+        l("Description", "Описание"),
         v.and_then(|v| v.description.clone()).unwrap_or_else(dash),
     );
-    widgets::kv_row(ui, "Компания", v.and_then(|v| v.company.clone()).unwrap_or_else(dash));
-    widgets::kv_row(ui, "Версия", v.and_then(|v| v.version.clone()).unwrap_or_else(dash));
+    widgets::kv_row(
+        ui,
+        l("Company", "Компания"),
+        v.and_then(|v| v.company.clone()).unwrap_or_else(dash),
+    );
+    widgets::kv_row(
+        ui,
+        l("Version", "Версия"),
+        v.and_then(|v| v.version.clone()).unwrap_or_else(dash),
+    );
     if let Some(sig) = &d.signature {
-        let kind = if sig.catalog { " (каталог Windows)" } else { "" };
+        let kind = if sig.catalog {
+            l(" (Windows catalog)", " (каталог Windows)")
+        } else {
+            ""
+        };
         let text = match &sig.status {
-            SigStatus::Valid => RichText::new(format!(
+            SigStatus::Valid => RichText::new(lf!(
+                "Signed: {}{kind}",
                 "Подписан: {}{kind}",
-                sig.signer.as_deref().unwrap_or("неизвестно кем")
+                sig.signer.as_deref().unwrap_or(l("unknown signer", "неизвестно кем"))
             ))
             .color(t.text),
-            SigStatus::Unsigned => RichText::new("Не подписан").color(t.amber),
-            SigStatus::Invalid(e) => RichText::new(format!("Подпись недействительна: {e}")).color(t.red),
-            SigStatus::NoAccess => RichText::new("Файл не удалось открыть").color(t.weak),
+            SigStatus::Unsigned => RichText::new(l("Not signed", "Не подписан")).color(t.amber),
+            SigStatus::Invalid(e) => {
+                RichText::new(lf!("Invalid signature: {e}", "Подпись недействительна: {e}")).color(t.red)
+            }
+            SigStatus::NoAccess => RichText::new(l("Could not open the file", "Файл не удалось открыть")).color(t.weak),
         };
-        widgets::kv_row(ui, "Цифровая подпись", text);
+        widgets::kv_row(ui, l("Digital signature", "Цифровая подпись"), text);
     }
     if let Some(i) = &info {
         widgets::kv_row(
             ui,
-            "Пользователь",
+            l("User", "Пользователь"),
             i.user_full.clone().or(i.user.clone()).unwrap_or_else(dash),
         );
         let elev = match i.elevated {
-            Some(true) => "Да",
-            Some(false) => "Нет",
+            Some(true) => l("Yes", "Да"),
+            Some(false) => l("No", "Нет"),
             None => "—",
         };
-        widgets::kv_row(ui, "Повышенные права", elev);
-        widgets::kv_row(ui, "Целостность", i.integrity.unwrap_or("—"));
+        widgets::kv_row(ui, l("Elevated", "Повышенные права"), elev);
+        widgets::kv_row(
+            ui,
+            l("Integrity", "Целостность"),
+            i.integrity.map_or("—".to_string(), crate::i18n::core),
+        );
         let bits = match i.is_32bit {
-            Some(true) => "32 бита",
-            Some(false) => "64 бита",
+            Some(true) => l("32-bit", "32 бита"),
+            Some(false) => l("64-bit", "64 бита"),
             None => "—",
         };
-        widgets::kv_row(ui, "Разрядность", bits);
+        widgets::kv_row(ui, l("Architecture", "Разрядность"), bits);
     }
     if let Some(p) = p {
         let now = radon_core::util::now_filetime();
         let ago = ((now - p.raw.create_time).max(0) / 10_000_000) as u64;
-        widgets::kv_row(
-            ui,
-            "Время запуска",
-            radon_core::util::format_local_time(p.raw.create_time),
-        );
-        widgets::kv_row(ui, "Работает", fmt::duration(ago));
-        widgets::kv_row(ui, "Сеанс", p.raw.session.to_string());
+        widgets::kv_row(ui, l("Started", "Время запуска"), fmt::datetime(p.raw.create_time));
+        widgets::kv_row(ui, l("Running for", "Работает"), fmt::duration(ago));
+        widgets::kv_row(ui, l("Session", "Сеанс"), p.raw.session.to_string());
     }
     if let Some(pc) = d.priority_class {
-        widgets::kv_row(ui, "Приоритет", radon_core::actions::priority_name(pc));
+        widgets::kv_row(
+            ui,
+            l("Priority", "Приоритет"),
+            crate::i18n::core(radon_core::actions::priority_name(pc)),
+        );
     }
 }
 
@@ -246,9 +279,13 @@ fn origin(ui: &mut egui::Ui, snap: &Snapshot, p: &Proc, acts: &mut Vec<Act>) {
 
     if let Some(svcs) = snap.services.get(&p.raw.pid) {
         ui.label(
-            RichText::new(format!("Службы в этом процессе ({})", svcs.len()))
-                .small()
-                .weak(),
+            RichText::new(lf!(
+                "Services in this process ({})",
+                "Службы в этом процессе ({})",
+                svcs.len()
+            ))
+            .small()
+            .weak(),
         );
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -260,7 +297,11 @@ fn origin(ui: &mut egui::Ui, snap: &Snapshot, p: &Proc, acts: &mut Vec<Act>) {
     }
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Цепочка запуска (снизу вверх)").small().weak());
+    ui.label(
+        RichText::new(l("Launch chain (bottom to top)", "Цепочка запуска (снизу вверх)"))
+            .small()
+            .weak(),
+    );
     ui.spacing_mut().item_spacing.y = 4.0;
     let mut cur = p.raw.clone();
     let mut depth = 0;
@@ -269,12 +310,24 @@ fn origin(ui: &mut egui::Ui, snap: &Snapshot, p: &Proc, acts: &mut Vec<Act>) {
         depth += 1;
         if let Some(par) = snap.parent_of(&cur) {
             let text = format!("↑ {} (PID {})", display_name(par), par.raw.pid);
-            if ui.link(text).on_hover_text("Показать этот процесс").clicked() {
+            if ui
+                .link(text)
+                .on_hover_text(l("Show this process", "Показать этот процесс"))
+                .clicked()
+            {
                 acts.push(Act::Select(par.key()));
             }
             cur = par.raw.clone();
         } else if let Some(ex) = snap.exited_parent_of(&cur) {
-            ui.label(RichText::new(format!("↑ {} (PID {}) — уже завершён", ex.name, ex.pid)).weak());
+            ui.label(
+                RichText::new(lf!(
+                    "↑ {} (PID {}): already exited",
+                    "↑ {} (PID {}) — уже завершён",
+                    ex.name,
+                    ex.pid
+                ))
+                .weak(),
+            );
             let mut next = cur.clone();
             next.pid = ex.pid;
             next.ppid = ex.ppid;
@@ -282,7 +335,14 @@ fn origin(ui: &mut egui::Ui, snap: &Snapshot, p: &Proc, acts: &mut Vec<Act>) {
             cur = next;
         } else {
             if cur.ppid != 0 && cur.pid > 4 {
-                ui.label(RichText::new(format!("↑ PID {} — завершился до запуска Radon", cur.ppid)).weak());
+                ui.label(
+                    RichText::new(lf!(
+                        "↑ PID {}: exited before Radon started",
+                        "↑ PID {} — завершился до запуска Radon",
+                        cur.ppid
+                    ))
+                    .weak(),
+                );
             }
             break;
         }
@@ -293,42 +353,83 @@ pub fn origin_summary(snap: &Snapshot, p: &Proc) -> String {
     let pid = p.raw.pid;
     let name = p.raw.name.to_lowercase();
     if pid == 0 {
-        return "Не настоящая программа: так Windows показывает время, когда процессор ничем не занят.".into();
+        return l(
+            "Not a real program: this is how Windows shows the time the CPU is doing nothing.",
+            "Не настоящая программа: так Windows показывает время, когда процессор ничем не занят.",
+        )
+        .into();
     }
     if pid == 4 || name == "system" {
-        return "Ядро Windows. Работает всегда, завершить нельзя.".into();
+        return l(
+            "The Windows kernel. Always running; it can't be ended.",
+            "Ядро Windows. Работает всегда, завершить нельзя.",
+        )
+        .into();
     }
     if matches!(name.as_str(), "registry" | "memory compression" | "secure system") {
-        return "Служебный процесс ядра Windows, создаётся при загрузке.".into();
+        return l(
+            "A Windows kernel helper process, created at boot.",
+            "Служебный процесс ядра Windows, создаётся при загрузке.",
+        )
+        .into();
     }
     if let Some(svcs) = snap.services.get(&pid) {
         return match svcs.len() {
-            1 => format!("Служба Windows «{}». Запущена диспетчером служб.", svcs[0].display),
-            n => format!("Общий процесс для {n} служб Windows (список ниже). Запущен диспетчером служб."),
+            1 => lf!(
+                "Windows service “{}”. Started by the Service Control Manager.",
+                "Служба Windows «{}». Запущена диспетчером служб.",
+                svcs[0].display
+            ),
+            n => lf!(
+                "Shared host for {n} Windows services (listed below). Started by the Service Control Manager.",
+                "Общий процесс для {n} служб Windows (список ниже). Запущен диспетчером служб."
+            ),
         };
     }
     let parent = snap.parent_of(&p.raw);
     let pname = parent.map(|x| x.raw.name.to_lowercase());
     match pname.as_deref() {
-        Some("services.exe") => "Запущен диспетчером служб Windows.".into(),
-        Some("smss.exe" | "wininit.exe") => "Системный процесс Windows, запускается при загрузке.".into(),
-        Some("winlogon.exe" | "userinit.exe") => "Запускается Windows при входе пользователя в систему.".into(),
-        Some("explorer.exe") => {
-            "Запущен пользователем из Проводника: ярлык, меню «Пуск», панель задач или двойной щелчок по файлу.".into()
-        }
+        Some("services.exe") => l(
+            "Started by the Windows Service Control Manager.",
+            "Запущен диспетчером служб Windows.",
+        )
+        .into(),
+        Some("smss.exe" | "wininit.exe") => l(
+            "A Windows system process, started at boot.",
+            "Системный процесс Windows, запускается при загрузке.",
+        )
+        .into(),
+        Some("winlogon.exe" | "userinit.exe") => l(
+            "Started by Windows when a user signs in.",
+            "Запускается Windows при входе пользователя в систему.",
+        )
+        .into(),
+        Some("explorer.exe") => l(
+            "Started by the user from Explorer: a shortcut, the Start menu, the taskbar or a double-click on a file.",
+            "Запущен пользователем из Проводника: ярлык, меню «Пуск», панель задач или двойной щелчок по файлу.",
+        )
+        .into(),
         Some("svchost.exe") => {
             let par = parent.unwrap();
             let svcs = snap.services.get(&par.raw.pid);
             let has = |n: &str| svcs.is_some_and(|v| v.iter().any(|s| s.name.eq_ignore_ascii_case(n)));
             if has("Schedule") {
-                "Запущен Планировщиком заданий Windows (по расписанию или по событию).".into()
+                l(
+                    "Started by Windows Task Scheduler (on a schedule or an event).",
+                    "Запущен Планировщиком заданий Windows (по расписанию или по событию).",
+                )
+                .into()
             } else if has("DcomLaunch") {
-                "Запущен Windows по запросу другой программы (COM/DCOM): так стартуют фоновые части приложений и системы."
+                l("Started by Windows at another program's request (COM/DCOM): this is how background parts of apps and the system start.", "Запущен Windows по запросу другой программы (COM/DCOM): так стартуют фоновые части приложений и системы.")
                     .into()
             } else if let Some(v) = svcs.filter(|v| v.len() == 1) {
-                format!("Запущен службой «{}».", v[0].display)
+                lf!("Started by the “{}” service.", "Запущен службой «{}».", v[0].display)
             } else {
-                "Запущен системным процессом-хостом служб (svchost.exe).".into()
+                l(
+                    "Started by a Windows service host process (svchost.exe).",
+                    "Запущен системным процессом-хостом служб (svchost.exe).",
+                )
+                .into()
             }
         }
         Some(_) => {
@@ -338,22 +439,30 @@ pub fn origin_summary(snap: &Snapshot, p: &Proc) -> String {
                 .description()
                 .map(|d| format!("{d} ({})", par.raw.name))
                 .unwrap_or(par.raw.name.clone());
-            format!("Запущен программой «{who}».")
+            lf!("Started by “{who}”.", "Запущен программой «{who}».")
         }
         None => match snap.exited_parent_of(&p.raw) {
-            Some(ex) => format!("Запущен процессом «{}», который уже завершился.", ex.name),
-            None => "Родительский процесс завершился ещё до запуска Radon, поэтому узнать его нельзя.".into(),
+            Some(ex) => lf!(
+                "Started by “{}”, which has already exited.",
+                "Запущен процессом «{}», который уже завершился.",
+                ex.name
+            ),
+            None => l(
+                "The parent process exited before Radon started, so it can't be identified.",
+                "Родительский процесс завершился ещё до запуска Radon, поэтому узнать его нельзя.",
+            )
+            .into(),
         },
     }
 }
 
 fn resources(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>) {
     let Some(p) = p else {
-        ui.label("Процесс уже завершился.");
+        ui.label(l("The process has already exited.", "Процесс уже завершился."));
         return;
     };
     let r = &p.raw;
-    ui.label(RichText::new("Процессор и память").strong());
+    ui.label(RichText::new(l("CPU and memory", "Процессор и память")).strong());
     egui::Grid::new("res_mem")
         .num_columns(2)
         .spacing([16.0, 4.0])
@@ -363,25 +472,28 @@ fn resources(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>) {
                 ui.label(v);
                 ui.end_row();
             };
-            row("ЦП", fmt::pct(p.cpu));
-            row("Память (частный рабочий набор)", fmt::bytes(r.private_ws));
-            row("Рабочий набор", fmt::bytes(r.ws));
-            row("Пиковый рабочий набор", fmt::bytes(r.peak_ws));
-            row("Выделено (commit)", fmt::bytes(r.private_bytes));
-            row("Ошибки страниц", fmt::num(r.page_faults as u64));
-            row("Потоки", r.threads.to_string());
-            row("Дескрипторы", fmt::num(r.handles as u64));
+            row(l("CPU", "ЦП"), fmt::pct(p.cpu));
+            row(
+                l("Memory (private working set)", "Память (частный рабочий набор)"),
+                fmt::bytes(r.private_ws),
+            );
+            row(l("Working set", "Рабочий набор"), fmt::bytes(r.ws));
+            row(l("Peak working set", "Пиковый рабочий набор"), fmt::bytes(r.peak_ws));
+            row(l("Commit size", "Выделено (commit)"), fmt::bytes(r.private_bytes));
+            row(l("Page faults", "Ошибки страниц"), fmt::num(r.page_faults as u64));
+            row(l("Threads", "Потоки"), r.threads.to_string());
+            row(l("Handles", "Дескрипторы"), fmt::num(r.handles as u64));
             if let Some(d) = det {
                 if let Some(g) = d.gdi_objects {
-                    row("Объекты GDI", g.to_string());
+                    row(l("GDI objects", "Объекты GDI"), g.to_string());
                 }
                 if let Some(u) = d.user_objects {
-                    row("Объекты USER", u.to_string());
+                    row(l("USER objects", "Объекты USER"), u.to_string());
                 }
             }
         });
     ui.add_space(10.0);
-    ui.label(RichText::new("Ввод-вывод (с момента запуска)").strong());
+    ui.label(RichText::new(l("I/O (since start)", "Ввод-вывод (с момента запуска)")).strong());
     egui::Grid::new("res_io")
         .num_columns(2)
         .spacing([16.0, 4.0])
@@ -391,18 +503,36 @@ fn resources(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>) {
                 ui.label(v);
                 ui.end_row();
             };
-            row("Сейчас (чтение + запись)", fmt::rate(p.io_rate));
             row(
-                "Прочитано",
-                format!("{} · {} операций", fmt::bytes(r.read_bytes), fmt::num(r.read_ops)),
+                l("Now (read + write)", "Сейчас (чтение + запись)"),
+                fmt::rate(p.io_rate),
             );
             row(
-                "Записано",
-                format!("{} · {} операций", fmt::bytes(r.write_bytes), fmt::num(r.write_ops)),
+                l("Read", "Прочитано"),
+                lf!(
+                    "{} · {} operations",
+                    "{} · {} операций",
+                    fmt::bytes(r.read_bytes),
+                    fmt::num(r.read_ops)
+                ),
             );
             row(
-                "Прочее (сеть, устройства)",
-                format!("{} · {} операций", fmt::bytes(r.other_bytes), fmt::num(r.other_ops)),
+                l("Written", "Записано"),
+                lf!(
+                    "{} · {} operations",
+                    "{} · {} операций",
+                    fmt::bytes(r.write_bytes),
+                    fmt::num(r.write_ops)
+                ),
+            );
+            row(
+                l("Other (network, devices)", "Прочее (сеть, устройства)"),
+                lf!(
+                    "{} · {} operations",
+                    "{} · {} операций",
+                    fmt::bytes(r.other_bytes),
+                    fmt::num(r.other_ops)
+                ),
             );
         });
 }
@@ -417,11 +547,25 @@ fn modules(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
     let mods = match &d.modules {
         Ok(m) => m,
         Err(e) => {
-            ui.label(RichText::new(format!("Список модулей недоступен: {e}")).weak());
+            ui.label(
+                RichText::new(lf!(
+                    "Modules unavailable: {}",
+                    "Список модулей недоступен: {}",
+                    crate::i18n::core(e)
+                ))
+                .weak(),
+            );
             return;
         }
     };
-    ui.label(RichText::new(format!("Загружено модулей (DLL): {}", mods.len())).weak());
+    ui.label(
+        RichText::new(lf!(
+            "Loaded modules (DLL): {}",
+            "Загружено модулей (DLL): {}",
+            mods.len()
+        ))
+        .weak(),
+    );
     TableBuilder::new(ui)
         .id_salt("modules")
         .striped(true)
@@ -432,13 +576,13 @@ fn modules(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
         .column(Column::remainder().clip(true))
         .header(22.0, |mut h| {
             h.col(|ui| {
-                ui.strong("Имя");
+                ui.strong(l("Name", "Имя"));
             });
             h.col(|ui| {
-                ui.strong("Компания");
+                ui.strong(l("Company", "Компания"));
             });
             h.col(|ui| {
-                ui.strong("Путь");
+                ui.strong(l("Path", "Путь"));
             });
         })
         .body(|body| {

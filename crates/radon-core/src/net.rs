@@ -126,15 +126,15 @@ pub fn connections() -> Vec<Conn> {
 
 pub fn tcp_state_name(s: u32) -> &'static str {
     match s {
-        1 => "Закрыто",
-        2 => "Ожидает подключений",
-        3 => "Подключается",
-        4 => "Принимает подключение",
-        5 => "Установлено",
-        6 | 7 | 9 | 10 => "Закрывается",
-        8 => "Ожидает закрытия",
-        11 => "Завершено (TIME_WAIT)",
-        12 => "Удаляется",
+        1 => "Closed",
+        2 => "Listening",
+        3 => "Connecting",
+        4 => "Accepting",
+        5 => "Established",
+        6 | 7 | 9 | 10 => "Closing",
+        8 => "Waiting to close",
+        11 => "Finished (TIME_WAIT)",
+        12 => "Deleting",
         _ => "—",
     }
 }
@@ -142,16 +142,16 @@ pub fn tcp_state_name(s: u32) -> &'static str {
 /// Адрес, для которого нет смысла спрашивать DNS, и его описание.
 pub fn special_address(ip: &IpAddr) -> Option<&'static str> {
     if ip.is_unspecified() {
-        return Some("все адреса");
+        return Some("all addresses");
     }
     if ip.is_loopback() {
-        return Some("этот компьютер");
+        return Some("this computer");
     }
     match ip {
-        IpAddr::V4(v) if v.is_private() || v.is_link_local() => Some("локальная сеть"),
-        IpAddr::V6(v) if v.is_unicast_link_local() || (v.segments()[0] & 0xfe00) == 0xfc00 => Some("локальная сеть"),
-        IpAddr::V4(v) if v.is_multicast() || v.is_broadcast() => Some("широковещательный"),
-        IpAddr::V6(v) if v.is_multicast() => Some("широковещательный"),
+        IpAddr::V4(v) if v.is_private() || v.is_link_local() => Some("local network"),
+        IpAddr::V6(v) if v.is_unicast_link_local() || (v.segments()[0] & 0xfe00) == 0xfc00 => Some("local network"),
+        IpAddr::V4(v) if v.is_multicast() || v.is_broadcast() => Some("broadcast"),
+        IpAddr::V6(v) if v.is_multicast() => Some("broadcast"),
         _ => None,
     }
 }
@@ -393,7 +393,7 @@ impl Traffic {
             let th = OpenTraceW(&mut lf);
             if th.Value == u64::MAX {
                 let _ = ControlTraceW(h, PCWSTR::null(), props.as_mut_ptr().cast(), EVENT_TRACE_CONTROL_STOP);
-                return Err("не удалось открыть сессию ETW".into());
+                return Err("failed to open the ETW session".into());
             }
             let _ = std::thread::Builder::new().name("radon-etw".into()).spawn(move || {
                 let _keep = name2;

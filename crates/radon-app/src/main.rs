@@ -6,6 +6,7 @@ mod app;
 mod details_ui;
 mod fmt;
 mod glyphs;
+mod i18n;
 mod icons_ui;
 mod logo;
 mod net_ui;
@@ -36,6 +37,7 @@ fn main() -> eframe::Result {
     install_panic_log();
 
     let settings = settings::load();
+    i18n::set(settings.language);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(app::TITLE)

@@ -89,7 +89,7 @@ pub fn err_text(e: &windows::core::Error) -> String {
     let m = e.message();
     let m = m.trim();
     if m.is_empty() {
-        format!("код 0x{:08X}", e.code().0)
+        format!("code 0x{:08X}", e.code().0)
     } else {
         m.to_string()
     }

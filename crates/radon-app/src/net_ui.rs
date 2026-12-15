@@ -1,5 +1,7 @@
 //! Вкладка «Сеть» в подробностях процесса: трафик, график и соединения.
 
+use crate::i18n::l;
+use crate::lf;
 use std::collections::VecDeque;
 
 use eframe::egui::{self, RichText};
@@ -23,11 +25,11 @@ pub fn show(
     acts: &mut Vec<Act>,
 ) {
     let Some(p) = p else {
-        ui.label("Процесс уже завершился.");
+        ui.label(l("The process has already exited.", "Процесс уже завершился."));
         return;
     };
 
-    ui.label(RichText::new("Трафик").strong());
+    ui.label(RichText::new(l("Traffic", "Трафик")).strong());
     match &snap.net_status {
         NetStatus::Running => match p.net {
             Some(n) => {
@@ -35,13 +37,13 @@ pub fn show(
                     .num_columns(2)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Отправка").weak());
+                        ui.label(RichText::new(l("Sent", "Отправка")).weak());
                         ui.label(fmt::bits(n.send_rate));
                         ui.end_row();
-                        ui.label(RichText::new("Приём").weak());
+                        ui.label(RichText::new(l("Received", "Приём")).weak());
                         ui.label(fmt::bits(n.recv_rate));
                         ui.end_row();
-                        ui.label(RichText::new("Всего с начала наблюдения").weak());
+                        ui.label(RichText::new(l("Total since monitoring began", "Всего с начала наблюдения")).weak());
                         ui.label(format!("↑ {}   ↓ {}", fmt::bytes(n.sent), fmt::bytes(n.received)));
                         ui.end_row();
                     });
@@ -49,25 +51,38 @@ pub fn show(
                 graph(ui, hist);
             }
             None => {
-                ui.label(RichText::new("Нет данных").weak());
+                ui.label(RichText::new(l("No data", "Нет данных")).weak());
             }
         },
         NetStatus::NeedAdmin => {
             ui.label(
-                RichText::new("Трафик по процессам Windows показывает только программам с правами администратора.")
-                    .weak(),
+                RichText::new(l(
+                    "Windows shows per-process traffic only to programs running as administrator.",
+                    "Трафик по процессам Windows показывает только программам с правами администратора.",
+                ))
+                .weak(),
             );
-            if ui.small_button("Перезапустить от администратора").clicked() {
+            if ui
+                .small_button(l("Restart as administrator", "Перезапустить от администратора"))
+                .clicked()
+            {
                 acts.push(Act::RestartAdmin);
             }
         }
         NetStatus::Error(e) => {
-            ui.label(RichText::new(format!("Не удалось включить наблюдение за трафиком: {e}")).color(theme::bad(ui)));
+            ui.label(
+                RichText::new(lf!(
+                    "Could not start traffic monitoring: {}",
+                    "Не удалось включить наблюдение за трафиком: {}",
+                    crate::i18n::core(e)
+                ))
+                .color(theme::bad(ui)),
+            );
         }
         NetStatus::Off => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Включаю наблюдение…");
+                ui.label(l("Starting monitoring…", "Включаю наблюдение…"));
             });
         }
     }
@@ -76,7 +91,7 @@ pub fn show(
     let Some(all) = &snap.conns else {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label("Загрузка соединений…");
+            ui.label(l("Loading connections…", "Загрузка соединений…"));
         });
         return;
     };
@@ -91,9 +106,15 @@ pub fn show(
         };
         (rank, c.remote.map(|r| r.to_string()), c.local.port())
     });
-    ui.label(RichText::new(format!("Соединения ({})", conns.len())).strong());
+    ui.label(RichText::new(lf!("Connections ({})", "Соединения ({})", conns.len())).strong());
     if conns.is_empty() {
-        ui.label(RichText::new("У процесса нет открытых сетевых соединений.").weak());
+        ui.label(
+            RichText::new(l(
+                "This process has no open network connections.",
+                "У процесса нет открытых сетевых соединений.",
+            ))
+            .weak(),
+        );
         return;
     }
 
@@ -108,8 +129,13 @@ pub fn show(
         .column(Column::initial(150.0).clip(true))
         .column(Column::remainder().clip(true))
         .header(24.0, |mut h| {
-            for t in ["", "Удалённый адрес", "Узел", "Локальный адрес", "Состояние"]
-            {
+            for t in [
+                "",
+                l("Remote address", "Удалённый адрес"),
+                l("Host", "Узел"),
+                l("Local address", "Локальный адрес"),
+                l("Status", "Состояние"),
+            ] {
                 h.col(|ui| {
                     ui.label(RichText::new(t).small().weak());
                 });
@@ -130,11 +156,14 @@ pub fn show(
                     let r = ui.add(egui::Label::new(RichText::new(&text).monospace()).truncate());
                     if let Some(addr) = c.remote {
                         r.context_menu(|ui| {
-                            if ui.button("Копировать адрес").clicked() {
+                            if ui.button(l("Copy address", "Копировать адрес")).clicked() {
                                 acts.push(Act::Copy(addr.ip().to_string()));
                                 ui.close();
                             }
-                            if ui.button("Найти адрес в интернете").clicked() {
+                            if ui
+                                .button(l("Search the address online", "Найти адрес в интернете"))
+                                .clicked()
+                            {
                                 acts.push(Act::Search(addr.ip().to_string()));
                                 ui.close();
                             }
@@ -145,7 +174,7 @@ pub fn show(
                     let host = match c.remote {
                         None => String::new(),
                         Some(addr) => match net::special_address(&addr.ip()) {
-                            Some(s) => s.to_string(),
+                            Some(s) => crate::i18n::core(s),
                             None => match dns.map(|d| d.lookup(addr.ip())) {
                                 Some(Lookup::Name(n)) => n,
                                 Some(Lookup::Pending) => "…".into(),
@@ -161,8 +190,8 @@ pub fn show(
                 });
                 row.col(|ui| {
                     let st = match c.proto {
-                        Proto::Tcp => net::tcp_state_name(c.state),
-                        Proto::Udp => "Открыт",
+                        Proto::Tcp => crate::i18n::core(net::tcp_state_name(c.state)),
+                        Proto::Udp => l("Open", "Открыт").to_string(),
                     };
                     ui.add(egui::Label::new(st).truncate());
                 });
@@ -203,17 +232,21 @@ fn graph(ui: &mut egui::Ui, hist: &History) {
     painter.text(
         rect.left_top() + egui::vec2(6.0, 4.0),
         egui::Align2::LEFT_TOP,
-        format!("макс. {}", fmt::bits(max as u64)),
+        lf!("max {}", "макс. {}", fmt::bits(max as u64)),
         egui::FontId::proportional(11.0),
         v.weak_text_color(),
     );
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("— приём")
+            RichText::new(l("— received", "— приём"))
                 .small()
                 .color(ui.visuals().selection.stroke.color),
         );
-        ui.label(RichText::new("— отправка").small().weak());
-        ui.label(RichText::new("за последнюю минуту").small().weak());
+        ui.label(RichText::new(l("— sent", "— отправка")).small().weak());
+        ui.label(
+            RichText::new(l("over the last minute", "за последнюю минуту"))
+                .small()
+                .weak(),
+        );
     });
 }

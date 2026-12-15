@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Language;
 use crate::procs::Col;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -32,6 +33,8 @@ pub struct Settings {
     pub widths: HashMap<Col, f32>,
     /// Определять имена узлов по IP (обратный DNS). Единственный сетевой запрос Radon.
     pub reverse_dns: bool,
+    /// Язык интерфейса; по умолчанию английский.
+    pub language: Language,
 }
 
 const VERSION: u32 = 3;
@@ -48,6 +51,7 @@ impl Default for Settings {
             theme: Theme::System,
             widths: HashMap::new(),
             reverse_dns: true,
+            language: Language::English,
         }
     }
 }
