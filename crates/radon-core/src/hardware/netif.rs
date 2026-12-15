@@ -1,7 +1,7 @@
 //! Network adapters: active physical connections, link speed, IPv4 and traffic.
 //!
 //! The adapter list (`GetIfTable2`) and addresses (`GetAdaptersAddresses`) are refreshed every
-//! 10 samples; on each sample only `GetIfEntry2` is called for the adapters already found.
+//! few samples; on each sample only `GetIfEntry2` is called for the adapters already found.
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -77,8 +77,9 @@ fn is_active(r: &MIB_IF_ROW2) -> bool {
 }
 
 impl NetSampler {
-    pub fn sample(&mut self) -> Vec<NetSample> {
-        if self.ticks.is_multiple_of(10) {
+    /// `refresh`: re-read the adapter list once per this many samples.
+    pub fn sample(&mut self, refresh: u32) -> Vec<NetSample> {
+        if self.ticks.is_multiple_of(refresh.max(1)) {
             self.refresh();
         }
         self.ticks = self.ticks.wrapping_add(1);

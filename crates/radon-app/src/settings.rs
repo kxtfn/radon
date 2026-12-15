@@ -42,6 +42,9 @@ pub struct Settings {
     pub reverse_dns: bool,
     /// UI language; English by default.
     pub language: Language,
+    /// Cards and card parts hidden (or shown) on the System page.
+    #[serde(default)]
+    pub system: crate::system_ui::Layout,
 }
 
 const VERSION: u32 = 4;
@@ -62,6 +65,7 @@ impl Default for Settings {
             widths: HashMap::new(),
             reverse_dns: true,
             language: Language::English,
+            system: Default::default(),
         }
     }
 }
