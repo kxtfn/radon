@@ -13,4 +13,5 @@ pub mod net;
 pub mod ntproc;
 pub mod procinfo;
 pub mod services;
+pub mod startup;
 pub mod util;

@@ -1,0 +1,372 @@
+[
+  {
+    "exe": ["onedrive.exe"],
+    "what_en": "Microsoft OneDrive: keeps the files in your OneDrive folder in sync with the cloud.",
+    "what_ru": "Microsoft OneDrive: синхронизирует файлы в папке OneDrive с облаком.",
+    "if_disabled_en": "Files will not sync until you open OneDrive yourself. Files already on this PC stay where they are.",
+    "if_disabled_ru": "Файлы не будут синхронизироваться, пока вы сами не откроете OneDrive. Файлы на компьютере останутся на месте.",
+    "level": "situational"
+  },
+  {
+    "exe": ["ms-teams.exe", "teams.exe", "msteams.exe"],
+    "what_en": "Microsoft Teams: chat, calls and meetings.",
+    "what_ru": "Microsoft Teams: чаты, звонки и встречи.",
+    "if_disabled_en": "Teams will not start at sign-in, so messages and calls will not reach you until you open it.",
+    "if_disabled_ru": "Teams не будет запускаться при входе: сообщения и звонки не придут, пока вы его не откроете.",
+    "level": "safe"
+  },
+  {
+    "exe": ["microsoftedgeupdate.exe"],
+    "what_en": "Microsoft Edge Update: keeps Microsoft Edge and the WebView2 runtime used by other programs up to date.",
+    "what_ru": "Обновление Microsoft Edge: обновляет браузер Edge и компонент WebView2, которым пользуются другие программы.",
+    "if_disabled_en": "Edge and WebView2 will update less often, so security fixes may arrive later.",
+    "if_disabled_ru": "Edge и WebView2 будут обновляться реже, исправления безопасности могут приходить с опозданием.",
+    "level": "not_recommended"
+  },
+  {
+    "exe": ["msedge.exe"],
+    "what_en": "Microsoft Edge starts in the background at sign-in so that it opens faster (Startup boost).",
+    "what_ru": "Microsoft Edge запускается в фоне при входе, чтобы потом открываться быстрее («Ускорение запуска»).",
+    "if_disabled_en": "Edge will open a little slower the first time after sign-in. Nothing else changes.",
+    "if_disabled_ru": "Edge будет открываться чуть медленнее в первый раз после входа. Больше ничего не изменится.",
+    "level": "safe"
+  },
+  {
+    "exe": ["securityhealthsystray.exe"],
+    "what_en": "The Windows Security icon in the notification area.",
+    "what_ru": "Значок «Безопасность Windows» в области уведомлений.",
+    "if_disabled_en": "The shield icon disappears from the taskbar corner. Protection itself keeps working, and Windows Security can still be opened from Start.",
+    "if_disabled_ru": "Значок щита пропадёт из угла панели задач. Сама защита продолжит работать, «Безопасность Windows» по-прежнему открывается из меню «Пуск».",
+    "level": "situational"
+  },
+  {
+    "exe": ["steam.exe"],
+    "what_en": "Steam: the Valve game store and launcher.",
+    "what_ru": "Steam: магазин и запуск игр от Valve.",
+    "if_disabled_en": "Steam will not start at sign-in; game updates download only after you open it.",
+    "if_disabled_ru": "Steam не будет запускаться при входе; обновления игр скачаются, только когда вы его откроете.",
+    "level": "safe"
+  },
+  {
+    "exe": ["discord.exe"],
+    "what_en": "Discord: voice and text chat.",
+    "what_ru": "Discord: голосовой и текстовый чат.",
+    "if_disabled_en": "Discord will not start by itself, and notifications will not arrive until you open it.",
+    "if_disabled_ru": "Discord не будет запускаться сам, уведомления не придут, пока вы его не откроете.",
+    "level": "safe"
+  },
+  {
+    "exe": ["telegram.exe"],
+    "what_en": "Telegram Desktop messenger.",
+    "what_ru": "Мессенджер Telegram для компьютера.",
+    "if_disabled_en": "Telegram will not start at sign-in; you will not get message notifications on this PC until you open it.",
+    "if_disabled_ru": "Telegram не будет запускаться при входе; уведомления о сообщениях на этом компьютере появятся, только когда вы его откроете.",
+    "level": "safe"
+  },
+  {
+    "exe": ["whatsapp.exe", "whatsapp.root.exe"],
+    "what_en": "WhatsApp for Windows.",
+    "what_ru": "WhatsApp для Windows.",
+    "if_disabled_en": "WhatsApp will not start at sign-in; notifications on this PC appear after you open it.",
+    "if_disabled_ru": "WhatsApp не будет запускаться при входе; уведомления на этом компьютере появятся после того, как вы его откроете.",
+    "level": "safe"
+  },
+  {
+    "exe": ["slack.exe"],
+    "what_en": "Slack: team chat.",
+    "what_ru": "Slack: рабочий чат.",
+    "if_disabled_en": "Slack will not start at sign-in; notifications arrive after you open it.",
+    "if_disabled_ru": "Slack не будет запускаться при входе; уведомления начнут приходить после его запуска.",
+    "level": "safe"
+  },
+  {
+    "exe": ["spotify.exe"],
+    "what_en": "Spotify music player.",
+    "what_ru": "Музыкальный плеер Spotify.",
+    "if_disabled_en": "Spotify will not open at sign-in. It works as usual when you start it.",
+    "if_disabled_ru": "Spotify не будет открываться при входе. Когда вы его запустите, всё будет работать как обычно.",
+    "level": "safe"
+  },
+  {
+    "exe": ["epicgameslauncher.exe"],
+    "what_en": "Epic Games Launcher: the Epic Games store and game library.",
+    "what_ru": "Epic Games Launcher: магазин и библиотека игр Epic Games.",
+    "if_disabled_en": "The launcher will not start at sign-in; game updates download after you open it.",
+    "if_disabled_ru": "Лаунчер не будет запускаться при входе; обновления игр скачаются, когда вы его откроете.",
+    "level": "safe"
+  },
+  {
+    "exe": ["battle.net.exe", "battle.net launcher.exe"],
+    "what_en": "Battle.net: the Blizzard game launcher.",
+    "what_ru": "Battle.net: лаунчер игр Blizzard.",
+    "if_disabled_en": "Battle.net will not start at sign-in; game updates download after you open it.",
+    "if_disabled_ru": "Battle.net не будет запускаться при входе; обновления игр скачаются, когда вы его откроете.",
+    "level": "safe"
+  },
+  {
+    "exe": ["eadesktop.exe", "upc.exe", "galaxyclient.exe"],
+    "what_en": "A game launcher (EA app, Ubisoft Connect or GOG Galaxy).",
+    "what_ru": "Лаунчер игр (EA app, Ubisoft Connect или GOG Galaxy).",
+    "if_disabled_en": "The launcher will not start at sign-in. Games and updates are available after you open it.",
+    "if_disabled_ru": "Лаунчер не будет запускаться при входе. Игры и обновления будут доступны, когда вы его откроете.",
+    "level": "safe"
+  },
+  {
+    "exe": ["nvdisplay.container.exe"],
+    "what_en": "NVIDIA display driver helper. The NVIDIA Control Panel and some display settings rely on it.",
+    "what_ru": "Помощник видеодрайвера NVIDIA. От него зависят панель управления NVIDIA и часть настроек экрана.",
+    "if_disabled_en": "The NVIDIA Control Panel and some display features may stop working.",
+    "if_disabled_ru": "Панель управления NVIDIA и часть функций экрана могут перестать работать.",
+    "level": "not_recommended"
+  },
+  {
+    "exe": ["nvcontainer.exe", "nvbackend.exe", "nvidia app.exe", "nvidia share.exe", "nvidia geforce experience.exe"],
+    "what_en": "Part of the NVIDIA app / GeForce Experience: driver update checks, the in-game overlay and recording.",
+    "what_ru": "Часть NVIDIA app / GeForce Experience: проверка обновлений драйвера, внутриигровой оверлей и запись.",
+    "if_disabled_en": "The overlay, recording and driver update notifications will not be available until you open the NVIDIA app. The graphics driver itself is not affected.",
+    "if_disabled_ru": "Оверлей, запись и уведомления об обновлении драйвера будут недоступны, пока вы не откроете NVIDIA app. На сам видеодрайвер это не влияет.",
+    "level": "situational"
+  },
+  {
+    "publisher": ["nvidia"],
+    "what_en": "A component from NVIDIA, the graphics card maker.",
+    "what_ru": "Компонент от NVIDIA, производителя видеокарт.",
+    "if_disabled_en": "The graphics driver keeps working; the helper features of this component may not.",
+    "if_disabled_ru": "Видеодрайвер продолжит работать; вспомогательные функции этого компонента — возможно, нет.",
+    "level": "situational"
+  },
+  {
+    "exe": ["rtkngui64.exe", "rtkaudueservice64.exe", "rtkaudservice64.exe", "rtkauduservice64.exe", "ravbg64.exe", "ravcpl64.exe"],
+    "what_en": "Realtek audio helper: the audio console, jack detection and sound effects.",
+    "what_ru": "Помощник звука Realtek: аудиоконсоль, определение подключённых разъёмов и звуковые эффекты.",
+    "if_disabled_en": "Sound keeps working, but the Realtek audio console, jack pop-ups and some effects may not.",
+    "if_disabled_ru": "Звук продолжит работать, но аудиоконсоль Realtek, окна при подключении разъёмов и часть эффектов — возможно, нет.",
+    "level": "situational"
+  },
+  {
+    "exe": ["razer synapse.exe", "razer synapse 3.exe", "razercentral.exe", "razerappengine.exe", "razer synapse service.exe"],
+    "what_en": "Razer Synapse: settings, lighting and macros for Razer mice, keyboards and headsets.",
+    "what_ru": "Razer Synapse: настройки, подсветка и макросы для мышей, клавиатур и гарнитур Razer.",
+    "if_disabled_en": "The devices keep working. Lighting, macros and profiles that are stored only in Synapse may not apply until you open it.",
+    "if_disabled_ru": "Устройства продолжат работать. Подсветка, макросы и профили, которые хранятся только в Synapse, могут не применяться, пока вы его не откроете.",
+    "level": "situational"
+  },
+  {
+    "exe": ["lghub.exe", "lghub_agent.exe", "lghub_system_tray.exe", "lghub_updater.exe"],
+    "what_en": "Logitech G HUB: settings, lighting and macros for Logitech gaming devices.",
+    "what_ru": "Logitech G HUB: настройки, подсветка и макросы для игровых устройств Logitech.",
+    "if_disabled_en": "The devices keep working. Custom buttons, lighting and profiles stored only in G HUB may not apply until you open it.",
+    "if_disabled_ru": "Устройства продолжат работать. Свои кнопки, подсветка и профили, которые хранятся только в G HUB, могут не применяться, пока вы его не откроете.",
+    "level": "situational"
+  },
+  {
+    "exe": ["logioptionsplus_agent.exe", "logioptionsplus.exe", "logioverlay.exe"],
+    "what_en": "Logi Options+: button and gesture settings for Logitech mice and keyboards.",
+    "what_ru": "Logi Options+: настройки кнопок и жестов мышей и клавиатур Logitech.",
+    "if_disabled_en": "Custom buttons and gestures will not work until you open Logi Options+.",
+    "if_disabled_ru": "Свои кнопки и жесты не будут работать, пока вы не откроете Logi Options+.",
+    "level": "situational"
+  },
+  {
+    "exe": ["armourycrate.exe", "armourycrate.service.exe", "armourycrate.usersessionhelper.exe", "armourycratecontrolinterface.exe", "asus_framework.exe", "armourysocketserver.exe"],
+    "what_en": "ASUS Armoury Crate: lighting, fan profiles and driver updates for ASUS hardware.",
+    "what_ru": "ASUS Armoury Crate: подсветка, профили вентиляторов и обновления драйверов для техники ASUS.",
+    "if_disabled_en": "Lighting and fan profiles set in Armoury Crate may not apply until you open it.",
+    "if_disabled_ru": "Подсветка и профили вентиляторов из Armoury Crate могут не применяться, пока вы его не откроете.",
+    "level": "situational"
+  },
+  {
+    "publisher": ["asustek"],
+    "what_en": "A component from ASUS (motherboard, laptop or peripherals software).",
+    "what_ru": "Компонент от ASUS (программы для материнской платы, ноутбука или периферии).",
+    "if_disabled_en": "Depends on the component: usually ASUS hardware keeps working, but its extra features or updates may not.",
+    "if_disabled_ru": "Зависит от компонента: обычно техника ASUS продолжит работать, но её дополнительные функции или обновления — возможно, нет.",
+    "level": "situational"
+  },
+  {
+    "exe": ["msiafterburner.exe"],
+    "what_en": "MSI Afterburner: graphics card tuning and monitoring.",
+    "what_ru": "MSI Afterburner: настройка и мониторинг видеокарты.",
+    "if_disabled_en": "Your fan curve and clock settings will not apply until you open Afterburner; the card runs on its default settings.",
+    "if_disabled_ru": "Ваша кривая вентиляторов и частоты не применятся, пока вы не откроете Afterburner; видеокарта будет работать на стандартных настройках.",
+    "level": "situational"
+  },
+  {
+    "exe": ["rtss.exe"],
+    "what_en": "RivaTuner Statistics Server: the on-screen FPS display and frame limiter (often used with MSI Afterburner).",
+    "what_ru": "RivaTuner Statistics Server: показ FPS поверх игр и ограничение кадров (обычно вместе с MSI Afterburner).",
+    "if_disabled_en": "The on-screen display and frame limit will not work until it is started.",
+    "if_disabled_ru": "Показ FPS и ограничение кадров не будут работать, пока он не запущен.",
+    "level": "safe"
+  },
+  {
+    "exe": ["googleupdate.exe"],
+    "path": ["\\google\\update\\", "\\google\\googleupdater\\"],
+    "name": ["googleupdate", "google updater", "googleupdater"],
+    "what_en": "Google Update: keeps Google Chrome and other Google programs up to date.",
+    "what_ru": "Google Update: обновляет Google Chrome и другие программы Google.",
+    "if_disabled_en": "Chrome and other Google programs will update less often, so security fixes may arrive later.",
+    "if_disabled_ru": "Chrome и другие программы Google будут обновляться реже, исправления безопасности могут приходить с опозданием.",
+    "level": "not_recommended"
+  },
+  {
+    "exe": ["googledrivefs.exe"],
+    "what_en": "Google Drive for desktop: syncs your Google Drive files with this PC.",
+    "what_ru": "Google Диск для компьютера: синхронизирует файлы Google Диска с этим компьютером.",
+    "if_disabled_en": "The Google Drive disk and file sync will be unavailable until you open Google Drive.",
+    "if_disabled_ru": "Диск Google Drive и синхронизация файлов будут недоступны, пока вы не откроете Google Диск.",
+    "level": "situational"
+  },
+  {
+    "exe": ["adobearm.exe", "armsvc.exe"],
+    "what_en": "Adobe Acrobat / Reader updater.",
+    "what_ru": "Обновление Adobe Acrobat / Reader.",
+    "if_disabled_en": "Acrobat will check for updates only when you open it.",
+    "if_disabled_ru": "Acrobat будет проверять обновления, только когда вы его открываете.",
+    "level": "situational"
+  },
+  {
+    "exe": ["creative cloud.exe", "ccxprocess.exe", "adobe desktop service.exe", "coresync.exe", "creative cloud ui helper.exe"],
+    "what_en": "Adobe Creative Cloud: sign-in, app updates, Adobe Fonts and cloud file sync.",
+    "what_ru": "Adobe Creative Cloud: вход, обновления программ, шрифты Adobe Fonts и синхронизация файлов.",
+    "if_disabled_en": "Adobe Fonts and cloud files will sync only after you open Creative Cloud. The Adobe apps themselves still start.",
+    "if_disabled_ru": "Шрифты Adobe Fonts и облачные файлы синхронизируются только после запуска Creative Cloud. Сами программы Adobe по-прежнему запускаются.",
+    "level": "situational"
+  },
+  {
+    "exe": ["agsservice.exe", "adobegcclient.exe", "agmservice.exe"],
+    "what_en": "Adobe Genuine Software check: verifies that installed Adobe apps are licensed.",
+    "what_ru": "Проверка подлинности Adobe: проверяет, что установленные программы Adobe лицензированы.",
+    "if_disabled_en": "Usually nothing visible changes. Adobe updates may turn it back on.",
+    "if_disabled_ru": "Обычно ничего заметного не меняется. Обновления Adobe могут снова его включить.",
+    "level": "safe"
+  },
+  {
+    "publisher": ["adobe"],
+    "what_en": "A component of Adobe software.",
+    "what_ru": "Компонент программ Adobe.",
+    "if_disabled_en": "The Adobe apps still start when you open them; background features of this component may not run.",
+    "if_disabled_ru": "Программы Adobe по-прежнему запускаются, когда вы их открываете; фоновые функции этого компонента могут не работать.",
+    "level": "situational"
+  },
+  {
+    "exe": ["zoom.exe"],
+    "what_en": "Zoom video meetings.",
+    "what_ru": "Видеовстречи Zoom.",
+    "if_disabled_en": "Zoom will not start at sign-in. Meeting links still open it when needed.",
+    "if_disabled_ru": "Zoom не будет запускаться при входе. Ссылки на встречи по-прежнему откроют его, когда нужно.",
+    "level": "safe"
+  },
+  {
+    "exe": ["skype.exe"],
+    "what_en": "Skype calls and chat.",
+    "what_ru": "Звонки и чат Skype.",
+    "if_disabled_en": "Skype will not start at sign-in; calls and messages reach you after you open it.",
+    "if_disabled_ru": "Skype не будет запускаться при входе; звонки и сообщения начнут приходить после его запуска.",
+    "level": "safe"
+  },
+  {
+    "exe": ["dropbox.exe"],
+    "what_en": "Dropbox: keeps the files in your Dropbox folder in sync with the cloud.",
+    "what_ru": "Dropbox: синхронизирует файлы в папке Dropbox с облаком.",
+    "if_disabled_en": "Files will not sync until you open Dropbox. Files already on this PC stay where they are.",
+    "if_disabled_ru": "Файлы не будут синхронизироваться, пока вы не откроете Dropbox. Файлы на компьютере останутся на месте.",
+    "level": "situational"
+  },
+  {
+    "publisher": ["yandex"],
+    "what_en": "A component of Yandex software (browser, updater or the Alice voice assistant).",
+    "what_ru": "Компонент программ Яндекса (браузер, обновление или голосовой помощник Алиса).",
+    "if_disabled_en": "The Yandex program will not start in the background at sign-in; it works normally when you open it.",
+    "if_disabled_ru": "Программа Яндекса не будет запускаться в фоне при входе; когда вы её откроете, она будет работать как обычно.",
+    "level": "safe"
+  },
+  {
+    "exe": ["utorrent.exe", "utweb.exe", "qbittorrent.exe", "bittorrent.exe"],
+    "what_en": "A torrent client.",
+    "what_ru": "Торрент-клиент.",
+    "if_disabled_en": "Downloads and seeding resume only after you open the client.",
+    "if_disabled_ru": "Загрузки и раздачи продолжатся только после запуска клиента.",
+    "level": "safe"
+  },
+  {
+    "exe": ["autohotkey.exe", "autohotkey64.exe", "autohotkey32.exe", "autohotkeyu64.exe", "autohotkeyu32.exe", "autohotkeyux.exe"],
+    "what_en": "AutoHotkey: runs a script with hotkeys or automations that you or another program set up.",
+    "what_ru": "AutoHotkey: выполняет скрипт с горячими клавишами или автоматизацией, который настроили вы или другая программа.",
+    "if_disabled_en": "The hotkeys and automations from this script stop working until you run it.",
+    "if_disabled_ru": "Горячие клавиши и автоматизация из этого скрипта не будут работать, пока вы его не запустите.",
+    "level": "situational"
+  },
+  {
+    "exe": ["sharex.exe"],
+    "what_en": "ShareX: screenshots and screen recording.",
+    "what_ru": "ShareX: снимки и запись экрана.",
+    "if_disabled_en": "Screenshot hotkeys handled by ShareX (such as Print Screen) will not work until you open it.",
+    "if_disabled_ru": "Горячие клавиши снимков, которые обрабатывает ShareX (например, Print Screen), не будут работать, пока вы его не откроете.",
+    "level": "safe"
+  },
+  {
+    "exe": ["powertoys.exe"],
+    "what_en": "Microsoft PowerToys: FancyZones, PowerToys Run, Color Picker and other utilities.",
+    "what_ru": "Microsoft PowerToys: FancyZones, PowerToys Run, «Палитра цветов» и другие утилиты.",
+    "if_disabled_en": "PowerToys shortcuts and tools will not work until you open PowerToys.",
+    "if_disabled_ru": "Сочетания клавиш и инструменты PowerToys не будут работать, пока вы не откроете PowerToys.",
+    "level": "situational"
+  },
+  {
+    "exe": ["obs64.exe", "obs32.exe", "obs.exe"],
+    "what_en": "OBS Studio: recording and streaming.",
+    "what_ru": "OBS Studio: запись и трансляции.",
+    "if_disabled_en": "OBS will not start at sign-in. It works as usual when you open it.",
+    "if_disabled_ru": "OBS не будет запускаться при входе. Когда вы его откроете, всё будет работать как обычно.",
+    "level": "safe"
+  },
+  {
+    "exe": ["icue.exe", "corsair.service.exe", "icuedevicepluginhost.exe"],
+    "what_en": "Corsair iCUE: lighting, fans and macros for Corsair devices.",
+    "what_ru": "Corsair iCUE: подсветка, вентиляторы и макросы для устройств Corsair.",
+    "if_disabled_en": "The devices keep working. Lighting, fan curves and macros stored only in iCUE may not apply until you open it.",
+    "if_disabled_ru": "Устройства продолжат работать. Подсветка, кривые вентиляторов и макросы, которые хранятся только в iCUE, могут не применяться, пока вы его не откроете.",
+    "level": "situational"
+  },
+  {
+    "exe": ["wallpaper32.exe", "wallpaper64.exe", "wallpaperservice32.exe"],
+    "what_en": "Wallpaper Engine: animated desktop wallpapers.",
+    "what_ru": "Wallpaper Engine: анимированные обои рабочего стола.",
+    "if_disabled_en": "Your regular Windows wallpaper shows until you open Wallpaper Engine.",
+    "if_disabled_ru": "Пока вы не откроете Wallpaper Engine, будут обычные обои Windows.",
+    "level": "safe"
+  },
+  {
+    "exe": ["anydesk.exe"],
+    "what_en": "AnyDesk remote desktop.",
+    "what_ru": "Удалённый рабочий стол AnyDesk.",
+    "if_disabled_en": "Remote connections to this PC that need AnyDesk running in advance will not work until you open it.",
+    "if_disabled_ru": "Удалённые подключения к этому компьютеру, для которых AnyDesk должен быть запущен заранее, не будут работать, пока вы его не откроете.",
+    "level": "situational"
+  },
+  {
+    "exe": ["opera.exe", "browser_assistant.exe", "opera_gx.exe"],
+    "what_en": "Opera browser or Opera Browser Assistant.",
+    "what_ru": "Браузер Opera или «Помощник браузера Opera».",
+    "if_disabled_en": "Opera will not start in the background at sign-in. It works normally when you open it.",
+    "if_disabled_ru": "Opera не будет запускаться в фоне при входе. Когда вы её откроете, она будет работать как обычно.",
+    "level": "safe"
+  },
+  {
+    "exe": ["ituneshelper.exe"],
+    "what_en": "iTunes Helper: opens iTunes when an iPhone or iPad is connected.",
+    "what_ru": "iTunes Helper: открывает iTunes при подключении iPhone или iPad.",
+    "if_disabled_en": "iTunes will not open by itself when a device is connected; you can open it manually.",
+    "if_disabled_ru": "iTunes не будет открываться сам при подключении устройства; его можно открыть вручную.",
+    "level": "safe"
+  },
+  {
+    "exe": ["jusched.exe", "jucheck.exe"],
+    "what_en": "Java Update Scheduler: checks for Java updates.",
+    "what_ru": "Планировщик обновлений Java: проверяет обновления Java.",
+    "if_disabled_en": "Java will not check for updates automatically; you can update it manually.",
+    "if_disabled_ru": "Java не будет проверять обновления сама; обновить её можно вручную.",
+    "level": "situational"
+  }
+]

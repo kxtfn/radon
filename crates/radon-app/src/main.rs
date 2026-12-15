@@ -15,6 +15,7 @@ mod procs;
 mod settings;
 mod shot;
 mod single;
+mod startup_ui;
 mod theme;
 mod widgets;
 

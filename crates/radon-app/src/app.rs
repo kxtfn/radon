@@ -121,6 +121,7 @@ pub struct RadonApp {
     net_hist: crate::net_ui::History,
     shot: Option<crate::shot::Shot>,
     apps: crate::apps_ui::AppsPage,
+    startup: crate::startup_ui::StartupPage,
 }
 
 impl RadonApp {
@@ -158,6 +159,7 @@ impl RadonApp {
             net_hist: Default::default(),
             shot: crate::shot::Shot::from_env(),
             apps: crate::apps_ui::AppsPage::new(&cc.egui_ctx),
+            startup: crate::startup_ui::StartupPage::new(),
         }
     }
 
@@ -1098,6 +1100,10 @@ impl eframe::App for RadonApp {
                 self.select(k);
                 self.scroll_to = self.view.row_of(&self.snap, k);
             }
+        } else if self.section == Section::Startup {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.bg))
+                .show(ui, |ui| self.startup.show(ui, &mut self.icons, self.elevated));
         } else {
             let text = self.section.planned();
             egui::CentralPanel::default()
