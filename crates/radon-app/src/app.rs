@@ -123,6 +123,7 @@ pub struct RadonApp {
     apps: crate::apps_ui::AppsPage,
     startup: crate::startup_ui::StartupPage,
     system: crate::system_ui::SystemPage,
+    services: crate::services_ui::ServicesPage,
 }
 
 impl RadonApp {
@@ -162,6 +163,7 @@ impl RadonApp {
             apps: crate::apps_ui::AppsPage::new(&cc.egui_ctx),
             startup: crate::startup_ui::StartupPage::new(),
             system: crate::system_ui::SystemPage::new(&cc.egui_ctx),
+            services: crate::services_ui::ServicesPage::new(),
         }
     }
 
@@ -1100,6 +1102,20 @@ impl eframe::App for RadonApp {
                 .frame(egui::Frame::new().fill(t.bg))
                 .show(ui, |ui| go = self.apps.show(ui, &snap, &mut self.icons));
             if let Some(crate::apps_ui::AppsAction::GoToProcess(pid)) = go
+                && let Some(k) = self.snap.get(pid).map(|p| p.key())
+            {
+                self.section = Section::Processes;
+                self.select(k);
+                self.scroll_to = self.view.row_of(&self.snap, k);
+            }
+        } else if self.section == Section::Services {
+            let mut go = None;
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.bg))
+                .show(ui, |ui| {
+                    go = self.services.show(ui, &mut self.icons, self.elevated);
+                });
+            if let Some(pid) = go
                 && let Some(k) = self.snap.get(pid).map(|p| p.key())
             {
                 self.section = Section::Processes;

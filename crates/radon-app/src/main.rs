@@ -12,6 +12,8 @@ mod icons_ui;
 mod logo;
 mod net_ui;
 mod procs;
+mod services_kb;
+mod services_ui;
 mod settings;
 mod shot;
 mod single;
