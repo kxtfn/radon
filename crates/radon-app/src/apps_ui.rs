@@ -488,13 +488,26 @@ impl AppsPage {
     }
 
     fn table(&mut self, ui: &mut egui::Ui, snap: &Snapshot, icons: &mut Icons, acts: &mut Vec<Act>) {
+        // Widened columns scroll sideways instead of running under the details panel.
+        let avail = ui.available_width();
+        egui::ScrollArea::horizontal()
+            .id_salt("apps-h")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.set_max_width(avail);
+                self.table_inner(ui, avail, snap, icons, acts)
+            });
+    }
+
+    fn table_inner(&mut self, ui: &mut egui::Ui, avail: f32, snap: &Snapshot, icons: &mut Icons, acts: &mut Vec<Act>) {
         // In a narrow table (details panel open) the window title does not fit: it is shown
         // in the details, and the column is hidden so the numbers do not run under the panel.
         let cols: Vec<ACol> = ACol::ALL
             .into_iter()
-            .filter(|&c| c != ACol::Title || ui.available_width() >= 760.0)
+            .filter(|&c| c != ACol::Title || avail >= 760.0)
             .collect();
         let mark = crate::widgets::row_marker(ui);
+        crate::widgets::quiet_resize_lines(ui);
         let mut tb = TableBuilder::new(ui)
             .id_salt("apps")
             .striped(false)
@@ -507,7 +520,7 @@ impl AppsPage {
                 // with the details panel open the table has to fit into about 660 px.
                 ACol::Name => Column::remainder().at_least(150.0).clip(true).resizable(false),
                 ACol::Title => Column::remainder().at_least(90.0).clip(true).resizable(false),
-                _ => Column::initial(c.width()).at_least(40.0).clip(true),
+                _ => Column::initial(c.width()).range(40.0..=260.0).clip(true),
             });
         }
         if let Some(r) = self.scroll_to.take() {
@@ -519,11 +532,25 @@ impl AppsPage {
         let rows = &self.rows;
         let expanded = &self.expanded;
         let selected = self.selected;
-        tb.header(size::HEADER, |mut h| {
+        tb.header(size::HEADER_TALL, |mut h| {
             for &c in &cols {
                 h.col(|ui| {
                     let sorted = (sort == c).then_some(desc);
-                    let r = header_cell(ui, ("apps-hdr", c as usize), c.title(), c.numeric(), sorted);
+                    let total = match c {
+                        ACol::Cpu => crate::procs::column_total(crate::procs::Col::Cpu, snap),
+                        ACol::Gpu => crate::procs::column_total(crate::procs::Col::Gpu, snap),
+                        ACol::Memory => crate::procs::column_total(crate::procs::Col::Memory, snap),
+                        ACol::Disk => crate::procs::column_total(crate::procs::Col::Disk, snap),
+                        _ => None,
+                    };
+                    let r = header_cell(
+                        ui,
+                        ("apps-hdr", c as usize),
+                        c.title(),
+                        c.numeric(),
+                        sorted,
+                        total.as_deref(),
+                    );
                     let r = match c.hint() {
                         Some(hint) => r.on_hover_text(hint),
                         None => r,
@@ -1063,6 +1090,7 @@ pub(crate) fn header_cell(
     title: &str,
     numeric: bool,
     sort_desc: Option<bool>,
+    total: Option<&str>,
 ) -> egui::Response {
     let t = theme::t(ui);
     let inner = ui.max_rect();
@@ -1078,15 +1106,10 @@ pub(crate) fn header_cell(
         t.weak
     };
     let p = ui.painter();
-    let galley = p.layout_no_wrap(title.to_string(), egui::FontId::proportional(size::SMALL), color);
     let tri = if sort_desc.is_some() { 12.0 } else { 0.0 };
-    let w = galley.size().x + tri;
-    let x = if numeric { inner.right() - w } else { inner.left() };
-    let y = inner.center().y - galley.size().y / 2.0;
-    let gw = galley.size().x;
-    p.galley(egui::pos2(x, y), galley, color);
+    let cap = crate::widgets::header_text(p, inner, title, tri, total, numeric, color, t.text);
     if let Some(desc) = sort_desc {
-        let r = egui::Rect::from_center_size(egui::pos2(x + gw + 7.0, inner.center().y), egui::vec2(12.0, 12.0));
+        let r = egui::Rect::from_center_size(egui::pos2(cap.right() + 7.0, cap.center().y), egui::vec2(12.0, 12.0));
         glyphs::paint(p, r, if desc { Glyph::SortDown } else { Glyph::SortUp }, color);
     }
     r

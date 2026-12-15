@@ -413,6 +413,7 @@ impl ProcView {
             .unwrap_or(false);
         let table_x = ui.clip_rect().x_range();
         let layer = ui.layer_id();
+        crate::widgets::quiet_resize_lines(ui);
         let mut tb = TableBuilder::new(ui)
             .id_salt(("procs", &cols))
             .striped(false)
@@ -440,7 +441,7 @@ impl ProcView {
         let mut rects: Vec<(Col, egui::Rect)> = Vec::with_capacity(ncols);
         let prev_rects = std::mem::take(&mut self.header_rects);
         let drag = &mut self.drag;
-        tb.header(theme::size::HEADER, |mut h| {
+        tb.header(theme::size::HEADER_TALL, |mut h| {
             for (i, &c) in cols.iter().enumerate() {
                 h.col(|ui| {
                     let t = theme::t(ui);
@@ -466,7 +467,8 @@ impl ProcView {
                     } else {
                         t.weak
                     };
-                    header_label(ui, inner, c, sorted.then_some(s.sort_desc), color);
+                    let total = column_total(c, snap);
+                    header_label(ui, inner, c, sorted.then_some(s.sort_desc), color, total.as_deref());
                     crate::widgets::focus(ui.painter(), t, &r);
                     if c == Col::Cpu {
                         r = r.on_hover_ui(|ui| cpu_hint(ui, snap, selected, s.diagnostics));
@@ -795,25 +797,56 @@ fn number(ui: &mut egui::Ui, text: String, scale: Scale, lv: Level, sel: bool) {
 }
 
 /// Header caption: 12 px, with a triangle on the sorted column.
-fn header_label(ui: &mut egui::Ui, inner: egui::Rect, c: Col, sort_desc: Option<bool>, color: egui::Color32) {
+fn header_label(
+    ui: &mut egui::Ui,
+    inner: egui::Rect,
+    c: Col,
+    sort_desc: Option<bool>,
+    color: egui::Color32,
+    total: Option<&str>,
+) {
+    let t = theme::t(ui);
     let p = ui.painter();
-    let galley = p.layout_no_wrap(
-        c.title().to_string(),
-        egui::FontId::proportional(theme::size::SMALL),
-        color,
-    );
     let tri = if sort_desc.is_some() { 12.0 } else { 0.0 };
-    let w = galley.size().x + tri;
-    let x = if c.numeric() { inner.right() - w } else { inner.left() };
-    let y = inner.center().y - galley.size().y / 2.0;
-    p.galley(egui::pos2(x, y), galley.clone(), color);
+    let cap = crate::widgets::header_text(p, inner, c.title(), tri, total, c.numeric(), color, t.text);
     if let Some(desc) = sort_desc {
-        let r = egui::Rect::from_center_size(
-            egui::pos2(x + galley.size().x + 7.0, inner.center().y),
-            egui::vec2(12.0, 12.0),
-        );
+        let r = egui::Rect::from_center_size(egui::pos2(cap.right() + 7.0, cap.center().y), egui::vec2(12.0, 12.0));
         glyphs::paint(p, r, if desc { Glyph::SortDown } else { Glyph::SortUp }, color);
     }
+}
+
+/// Machine-wide total for a column header, as in Windows Task Manager.
+pub fn column_total(c: Col, snap: &Snapshot) -> Option<String> {
+    Some(match c {
+        Col::Cpu => {
+            if snap.system_delta.is_some() {
+                fmt::pct(snap.cpu_total)
+            } else {
+                "—".into()
+            }
+        }
+        Col::Gpu => fmt::pct(snap.gpu_total?),
+        Col::Memory => {
+            let total = snap.mem_total.max(1) as f32;
+            fmt::pct(snap.mem_used as f32 / total * 100.0)
+        }
+        Col::Disk => fmt::rate(snap.procs.iter().map(|p| p.io_rate).sum()),
+        Col::Net => {
+            let mut any = false;
+            let sum: u64 = snap
+                .procs
+                .iter()
+                .filter_map(|p| p.net)
+                .inspect(|_| any = true)
+                .map(|n| n.send_rate + n.recv_rate)
+                .sum();
+            if !any {
+                return None;
+            }
+            fmt::rate(sum)
+        }
+        _ => return None,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1006,68 +1039,129 @@ pub fn columns_menu(ui: &mut egui::Ui, cols: &[Col], acts: &mut Vec<Act>) {
 }
 
 pub fn process_menu(ui: &mut egui::Ui, p: &Proc, acts: &mut Vec<Act>) {
+    use crate::glyphs::Glyph;
+    use crate::widgets::{menu_begin, menu_check, menu_header, menu_item, menu_separator, menu_submenu};
     let key = p.key();
-    ui.label(RichText::new(format!("{} · PID {}", display_name(p), p.raw.pid)).weak());
-    ui.separator();
-    if ui.button(l("End process", "Завершить процесс")).clicked() {
-        acts.push(Act::Kill(key));
+    menu_begin(ui);
+    menu_header(ui, display_name(p), &format!("PID {}", p.raw.pid));
+    menu_separator(ui);
+    let mut act = |ui: &mut egui::Ui, a: Act| {
+        acts.push(a);
         ui.close();
+    };
+    if menu_item(
+        ui,
+        Some(Glyph::Close),
+        l("End process", "Завершить процесс"),
+        Some("Del"),
+        true,
+        true,
+    )
+    .clicked()
+    {
+        act(ui, Act::Kill(key));
     }
-    if ui.button(l("End process tree", "Завершить дерево процессов")).clicked() {
-        acts.push(Act::KillTree(key));
-        ui.close();
+    if menu_item(
+        ui,
+        Some(Glyph::CloseTree),
+        l("End process tree", "Завершить дерево процессов"),
+        None,
+        true,
+        true,
+    )
+    .clicked()
+    {
+        act(ui, Act::KillTree(key));
     }
     let susp = p.raw.suspended;
-    if ui
-        .button(if susp {
-            l("Resume", "Возобновить")
-        } else {
-            l("Suspend", "Приостановить")
-        })
-        .clicked()
-    {
-        acts.push(Act::Suspend(p.key(), susp));
-        ui.close();
+    let (g, text) = if susp {
+        (Glyph::Play, l("Resume", "Возобновить"))
+    } else {
+        (Glyph::Pause, l("Suspend", "Приостановить"))
+    };
+    if menu_item(ui, Some(g), text, None, true, false).clicked() {
+        act(ui, Act::Suspend(key, susp));
     }
-    ui.menu_button(l("Priority", "Приоритет"), |ui| {
+    let pr = menu_submenu(ui, Some(Glyph::Startup), l("Priority", "Приоритет"));
+    let mut chosen = None;
+    egui::containers::menu::SubMenu::new().show(ui, &pr, |ui| {
+        menu_begin(ui);
+        ui.set_min_width(180.0);
         let cur = priority_from_base(p.raw.base_priority);
         for &(class, name) in radon_core::actions::PRIORITIES {
-            if ui.radio(cur == Some(class), crate::i18n::core(name)).clicked() {
-                acts.push(Act::Priority(p.key(), class));
+            // Realtime can starve the system: marked as dangerous.
+            if menu_check(ui, cur == Some(class), &crate::i18n::core(name), class == 0x100).clicked() {
+                chosen = Some(class);
                 ui.close();
             }
         }
     });
-    ui.separator();
+    if let Some(class) = chosen {
+        act(ui, Act::Priority(key, class));
+    }
+    menu_separator(ui);
     let path = p.info.path.clone();
     let has = path.is_some();
-    if ui
-        .add_enabled(
-            has,
-            egui::Button::new(l("Open file location", "Открыть расположение файла")),
-        )
-        .clicked()
+    if menu_item(
+        ui,
+        Some(Glyph::Folder),
+        l("Open file location", "Открыть расположение файла"),
+        None,
+        has,
+        false,
+    )
+    .clicked()
     {
-        acts.push(Act::OpenLocation(path.clone().unwrap()));
-        ui.close();
+        act(ui, Act::OpenLocation(path.clone().unwrap()));
     }
-    if ui
-        .add_enabled(has, egui::Button::new(l("File properties", "Свойства файла")))
-        .clicked()
+    if menu_item(
+        ui,
+        Some(Glyph::Info),
+        l("File properties", "Свойства файла"),
+        None,
+        has,
+        false,
+    )
+    .clicked()
     {
-        acts.push(Act::Properties(path.clone().unwrap()));
-        ui.close();
+        act(ui, Act::Properties(path.clone().unwrap()));
     }
-    if ui
-        .add_enabled(has, egui::Button::new(l("Copy path", "Копировать путь")))
-        .clicked()
+    if menu_item(
+        ui,
+        Some(Glyph::Copy),
+        l("Copy path", "Копировать путь"),
+        None,
+        has,
+        false,
+    )
+    .clicked()
     {
-        acts.push(Act::Copy(path.clone().unwrap()));
-        ui.close();
+        act(ui, Act::Copy(path.clone().unwrap()));
     }
-    if ui.button(l("Search online", "Найти в интернете")).clicked() {
-        acts.push(Act::Search(p.raw.name.clone()));
-        ui.close();
+    if menu_item(
+        ui,
+        Some(Glyph::Copy),
+        l("Copy name", "Копировать имя"),
+        None,
+        true,
+        false,
+    )
+    .clicked()
+    {
+        act(ui, Act::Copy(p.raw.name.clone()));
+    }
+    menu_separator(ui);
+    if menu_item(
+        ui,
+        Some(Glyph::Web),
+        l("Search online", "Найти в интернете"),
+        None,
+        true,
+        false,
+    )
+    .clicked()
+    {
+        act(ui, Act::Search(p.raw.name.clone()));
     }
 }
 

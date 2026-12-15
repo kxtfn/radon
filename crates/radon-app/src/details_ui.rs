@@ -62,6 +62,10 @@ pub fn show(
             ui.label(RichText::new(sub).font(theme::mono(theme::size::SMALL)).color(t.weak));
         });
     });
+    if let Some(p) = p {
+        ui.add_space(8.0);
+        actions_bar(ui, p, acts);
+    }
     ui.add_space(8.0);
     widgets::tabs(
         ui,
@@ -602,6 +606,7 @@ fn modules_inner(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
         ))
         .weak(),
     );
+    crate::widgets::quiet_resize_lines(ui);
     TableBuilder::new(ui)
         .id_salt("modules")
         .striped(false)
@@ -637,4 +642,77 @@ fn modules_inner(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
                 });
             });
         });
+}
+
+/// The process's main actions under the header: end, end tree, suspend, priority, then
+/// file actions. Icon buttons with hints, so they fit a narrow panel.
+fn actions_bar(ui: &mut egui::Ui, p: &Proc, acts: &mut Vec<Act>) {
+    use crate::glyphs::Glyph;
+    let key = p.key();
+    let path = p.info.path.clone();
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if widgets::tool_button(ui, Some(Glyph::Close), Some(l("End", "Завершить")), false, false)
+            .on_hover_text(l("End process (Del)", "Завершить процесс (Del)"))
+            .clicked()
+        {
+            acts.push(Act::Kill(key));
+        }
+        if widgets::tool_button(ui, Some(Glyph::CloseTree), None, false, false)
+            .on_hover_text(l("End process tree", "Завершить дерево процессов"))
+            .clicked()
+        {
+            acts.push(Act::KillTree(key));
+        }
+        let susp = p.raw.suspended;
+        let (g, hint) = if susp {
+            (Glyph::Play, l("Resume", "Возобновить"))
+        } else {
+            (Glyph::Pause, l("Suspend", "Приостановить"))
+        };
+        if widgets::tool_button(ui, Some(g), None, susp, false)
+            .on_hover_text(hint)
+            .clicked()
+        {
+            acts.push(Act::Suspend(key, susp));
+        }
+        let pr =
+            widgets::tool_button(ui, Some(Glyph::Startup), None, false, true).on_hover_text(l("Priority", "Приоритет"));
+        egui::Popup::menu(&pr).show(|ui| {
+            widgets::menu_begin(ui);
+            ui.set_min_width(180.0);
+            let cur = crate::procs::priority_from_base(p.raw.base_priority);
+            for &(class, name) in radon_core::actions::PRIORITIES {
+                if widgets::menu_check(ui, cur == Some(class), &crate::i18n::core(name), class == 0x100).clicked() {
+                    acts.push(Act::Priority(key, class));
+                    ui.close();
+                }
+            }
+        });
+        ui.add_space(8.0);
+        let has = path.is_some();
+        let file = |ui: &mut egui::Ui, g: Glyph, hint: &str| {
+            ui.add_enabled_ui(has, |ui| {
+                widgets::tool_button(ui, Some(g), None, false, false).on_hover_text(hint)
+            })
+            .inner
+            .clicked()
+        };
+        if file(ui, Glyph::Folder, l("Open file location", "Открыть расположение файла")) {
+            acts.push(Act::OpenLocation(path.clone().unwrap()));
+        }
+        if file(ui, Glyph::Info, l("File properties", "Свойства файла")) {
+            acts.push(Act::Properties(path.clone().unwrap()));
+        }
+        if file(ui, Glyph::Copy, l("Copy path", "Копировать путь")) {
+            acts.push(Act::Copy(path.clone().unwrap()));
+        }
+        if widgets::tool_button(ui, Some(Glyph::Web), None, false, false)
+            .on_hover_text(l("Search online", "Найти в интернете"))
+            .clicked()
+        {
+            acts.push(Act::Search(p.raw.name.clone()));
+        }
+    });
 }

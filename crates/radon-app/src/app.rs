@@ -203,6 +203,8 @@ pub struct RadonApp {
     last_frame: Instant,
     /// Title bar colors last sent to Windows: (dark, caption color).
     title_bar: Option<(bool, egui::Color32)>,
+    /// Right-click on selected text: "Copy" without losing the selection.
+    sel_menu: crate::selcopy::SelectionMenu,
     /// Reverse DNS is created when the "Network" tab is first opened
     dns: Option<radon_core::net::Resolver>,
     net_hist: crate::net_ui::History,
@@ -267,6 +269,7 @@ impl RadonApp {
             last_save: Instant::now(),
             last_frame: Instant::now(),
             title_bar: None,
+            sel_menu: crate::selcopy::SelectionMenu::new(&cc.egui_ctx),
             dns: None,
             net_hist: Default::default(),
             shot: crate::shot::Shot::from_env(),
@@ -1252,17 +1255,19 @@ impl eframe::App for RadonApp {
     }
 
     /// Debug mode: injects mouse movements (dragging a column border).
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        let Some(sh) = &mut self.shot else { return };
-        if let Some((col, dx)) = sh.wants_drag().cloned()
-            && let Some(r) = self.view.header_rect(&col)
-        {
-            let from = egui::pos2(r.right(), r.center().y);
-            sh.start_drag(from, from + egui::vec2(dx, 0.0));
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(sh) = &mut self.shot {
+            if let Some((col, dx)) = sh.wants_drag().cloned()
+                && let Some(r) = self.view.header_rect(&col)
+            {
+                let from = egui::pos2(r.right(), r.center().y);
+                sh.start_drag(from, from + egui::vec2(dx, 0.0));
+            }
+            if let Some(e) = sh.next_event() {
+                raw.events.push(e);
+            }
         }
-        if let Some(e) = sh.next_event() {
-            raw.events.push(e);
-        }
+        self.sel_menu.input(ctx, raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1494,6 +1499,8 @@ impl eframe::App for RadonApp {
                 }
             }
         }
+
+        self.sel_menu.show(&ctx);
 
         if let Some(mut sh) = self.shot.take() {
             sh.ui_us += frame_start.elapsed().as_micros() as u64;

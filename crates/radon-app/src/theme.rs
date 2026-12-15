@@ -161,6 +161,8 @@ pub fn t(ui: &egui::Ui) -> &'static Tokens {
 pub mod size {
     pub const ROW: f32 = 22.0;
     pub const HEADER: f32 = 24.0;
+    /// Header with a total above the caption (Processes, Apps).
+    pub const HEADER_TALL: f32 = 38.0;
     pub const TOOLBAR: f32 = 36.0;
     pub const STATUS: f32 = 24.0;
     pub const SIDEBAR: f32 = 84.0;

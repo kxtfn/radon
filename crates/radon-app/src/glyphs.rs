@@ -21,6 +21,15 @@ pub enum Glyph {
     ChevronDown,
     SortDown,
     SortUp,
+    /// End: a cross
+    Close,
+    /// End the tree: a cross over branches
+    CloseTree,
+    Folder,
+    Info,
+    Copy,
+    Web,
+    Check,
 }
 
 /// Draws an icon in the `rect` square (scaled from the 16×16 grid).
@@ -102,6 +111,49 @@ pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
         Glyph::Refresh => {
             arc(8.0, 8.0, 5.0, 0.0, 313.0, 1.5);
             line(&[(13.2, 2.2), (13.2, 5.1), (10.3, 5.1)], 1.5);
+        }
+        Glyph::Close => {
+            line(&[(4.0, 4.0), (12.0, 12.0)], 1.6);
+            line(&[(12.0, 4.0), (4.0, 12.0)], 1.6);
+        }
+        Glyph::CloseTree => {
+            line(&[(1.5, 3.5), (7.0, 3.5)], 1.5);
+            line(&[(3.0, 5.5), (3.0, 12.5), (5.5, 12.5)], 1.5);
+            line(&[(3.0, 8.5), (5.5, 8.5)], 1.5);
+            line(&[(9.0, 7.5), (14.5, 13.0)], 1.6);
+            line(&[(14.5, 7.5), (9.0, 13.0)], 1.6);
+        }
+        Glyph::Folder => {
+            line(
+                &[
+                    (1.75, 4.0),
+                    (1.75, 13.25),
+                    (14.25, 13.25),
+                    (14.25, 5.5),
+                    (7.5, 5.5),
+                    (6.0, 3.0),
+                    (1.75, 3.0),
+                    (1.75, 4.0),
+                ],
+                1.5,
+            );
+        }
+        Glyph::Info => {
+            arc(8.0, 8.0, 6.25, 0.0, 360.0, 1.5);
+            line(&[(8.0, 7.0), (8.0, 11.5)], 1.6);
+            p.circle_filled(at(8.0, 4.8), 0.9 * s, color);
+        }
+        Glyph::Copy => {
+            rect_stroke(5.25, 5.25, 13.75, 14.25, 1.5);
+            line(&[(10.75, 2.0), (2.25, 2.0), (2.25, 10.75)], 1.5);
+        }
+        Glyph::Web => {
+            arc(8.0, 8.0, 6.25, 0.0, 360.0, 1.5);
+            line(&[(1.75, 8.0), (14.25, 8.0)], 1.2);
+            p.add(Shape::ellipse_stroke(at(8.0, 8.0), vec2(2.8 * s, 6.25 * s), st(1.2)));
+        }
+        Glyph::Check => {
+            line(&[(3.0, 8.5), (6.5, 12.0), (13.0, 4.5)], 1.8);
         }
         Glyph::Pause => {
             line(&[(5.5, 3.5), (5.5, 12.5)], 2.0);

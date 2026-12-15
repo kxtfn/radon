@@ -120,6 +120,8 @@ pub fn show(
         return;
     }
 
+    crate::widgets::quiet_resize_lines(ui);
+
     TableBuilder::new(ui)
         .id_salt("conns")
         .striped(false)

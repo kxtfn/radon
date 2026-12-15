@@ -957,6 +957,7 @@ impl ServicesPage {
             cols.retain(|&c| c != drop);
         }
         let mark = crate::widgets::row_marker(ui);
+        crate::widgets::quiet_resize_lines(ui);
         let mut tb = TableBuilder::new(ui)
             .id_salt(("services-table", cols.len()))
             .striped(false)

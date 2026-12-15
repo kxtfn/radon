@@ -536,6 +536,7 @@ impl StartupPage {
 
     fn table(&mut self, ui: &mut egui::Ui, icons: &mut Icons) {
         let mark = crate::widgets::row_marker(ui);
+        crate::widgets::quiet_resize_lines(ui);
         let mut tb = TableBuilder::new(ui)
             .id_salt("startup-table")
             .striped(false)
@@ -558,7 +559,7 @@ impl StartupPage {
             for (i, c) in Col::ALL.iter().enumerate() {
                 h.col(|ui| {
                     let sorted = (self.sort == *c).then_some(self.desc);
-                    if header_cell(ui, ("startup-hdr", i), c.title(), false, sorted).clicked() {
+                    if header_cell(ui, ("startup-hdr", i), c.title(), false, sorted, None).clicked() {
                         sort_click = Some(*c);
                     }
                 });

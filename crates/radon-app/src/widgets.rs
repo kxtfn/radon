@@ -413,3 +413,186 @@ pub fn waiting_for_sample() -> &'static str {
 pub fn gpu_unavailable() -> &'static str {
     crate::i18n::l("GPU counters unavailable", "Счётчики ГП недоступны")
 }
+
+/// A column header's text: in a tall header the total goes on top (monospace) and the
+/// caption below it; otherwise the caption is centred. `reserve` keeps room after the caption
+/// (for the sort triangle). Returns the caption's rect.
+#[allow(clippy::too_many_arguments)]
+pub fn header_text(
+    p: &Painter,
+    inner: Rect,
+    title: &str,
+    reserve: f32,
+    total: Option<&str>,
+    numeric: bool,
+    color: egui::Color32,
+    total_color: egui::Color32,
+) -> Rect {
+    let galley = p.layout_no_wrap(title.to_string(), egui::FontId::proportional(size::SMALL), color);
+    let tall = inner.height() > 30.0;
+    let y = if tall {
+        inner.bottom() - 5.0 - galley.size().y
+    } else {
+        inner.center().y - galley.size().y / 2.0
+    };
+    if let Some(total) = total {
+        let tg = p.layout_no_wrap(total.to_string(), theme::mono(12.5), total_color);
+        let x = if numeric {
+            inner.right() - tg.size().x
+        } else {
+            inner.left()
+        };
+        p.galley(egui::pos2(x, inner.top() + 4.0), tg, total_color);
+    }
+    let x = if numeric {
+        inner.right() - galley.size().x - reserve
+    } else {
+        inner.left()
+    };
+    let rect = Rect::from_min_size(egui::pos2(x, y), galley.size());
+    p.galley(rect.min, galley, color);
+    rect
+}
+
+/// Menu height of one item, as in Windows 11 context menus but denser.
+const MENU_ROW: f32 = 26.0;
+
+/// Starts a context menu: fixed minimum width, no gaps between items.
+pub fn menu_begin(ui: &mut egui::Ui) {
+    ui.set_min_width(220.0);
+    ui.spacing_mut().item_spacing.y = 0.0;
+}
+
+/// A context menu item: icon column, text, an optional key on the right. `danger` paints it red.
+pub fn menu_item(
+    ui: &mut egui::Ui,
+    glyph: Option<Glyph>,
+    text: &str,
+    key: Option<&str>,
+    enabled: bool,
+    danger: bool,
+) -> Response {
+    let (rect, resp) = menu_row(ui, text, key, enabled, danger, false);
+    if let Some(g) = glyph {
+        let icon = Rect::from_center_size(egui::pos2(rect.left() + 16.0, rect.center().y), vec2(14.0, 14.0));
+        let t = theme::t(ui);
+        let ic = if !enabled {
+            t.faint
+        } else if danger {
+            t.red
+        } else {
+            t.weak
+        };
+        glyphs::paint(ui.painter(), icon, g, ic);
+    }
+    resp
+}
+
+/// An item that opens a submenu: chevron on the right. Show the submenu with
+/// `egui::containers::menu::SubMenu::new().show(ui, &response, ...)`.
+pub fn menu_submenu(ui: &mut egui::Ui, glyph: Option<Glyph>, text: &str) -> Response {
+    let (rect, resp) = menu_row(ui, text, None, true, false, true);
+    let t = theme::t(ui);
+    if let Some(g) = glyph {
+        let icon = Rect::from_center_size(egui::pos2(rect.left() + 16.0, rect.center().y), vec2(14.0, 14.0));
+        glyphs::paint(ui.painter(), icon, g, t.weak);
+    }
+    let chev = Rect::from_center_size(egui::pos2(rect.right() - 12.0, rect.center().y), vec2(10.0, 10.0));
+    glyphs::paint(ui.painter(), chev, Glyph::ChevronRight, t.weak);
+    resp
+}
+
+/// A choice in a submenu: a check mark in the icon column when `on`.
+pub fn menu_check(ui: &mut egui::Ui, on: bool, text: &str, danger: bool) -> Response {
+    let (rect, resp) = menu_row(ui, text, None, true, danger, false);
+    if on {
+        let t = theme::t(ui);
+        let icon = Rect::from_center_size(egui::pos2(rect.left() + 16.0, rect.center().y), vec2(14.0, 14.0));
+        glyphs::paint(ui.painter(), icon, Glyph::Check, t.accent);
+    }
+    resp
+}
+
+fn menu_row(
+    ui: &mut egui::Ui,
+    text: &str,
+    key: Option<&str>,
+    enabled: bool,
+    danger: bool,
+    open: bool,
+) -> (Rect, Response) {
+    let t = theme::t(ui);
+    let color = if !enabled {
+        t.faint
+    } else if danger {
+        t.red
+    } else {
+        t.text
+    };
+    let p = ui.painter();
+    let galley = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(12.5), color);
+    let key = key.map(|k| p.layout_no_wrap(k.to_string(), egui::FontId::proportional(11.5), t.faint));
+    let want = 32.0 + galley.size().x + key.as_ref().map_or(0.0, |k| k.size().x + 24.0) + 28.0;
+    let width = want.max(ui.min_rect().width()).max(220.0);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, MENU_ROW), sense);
+    let p = ui.painter();
+    if enabled && (resp.hovered() || open && resp.contains_pointer()) {
+        p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 2.0, t.hover);
+    }
+    p.galley(
+        egui::pos2(rect.left() + 32.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    if let Some(k) = key {
+        p.galley(
+            egui::pos2(rect.right() - 10.0 - k.size().x, rect.center().y - k.size().y / 2.0),
+            k,
+            t.faint,
+        );
+    }
+    focus(p, t, &resp);
+    (rect, resp)
+}
+
+/// A thin line between groups of menu items.
+pub fn menu_separator(ui: &mut egui::Ui) {
+    let t = theme::t(ui);
+    let w = ui.min_rect().width().max(220.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 9.0), Sense::hover());
+    ui.painter()
+        .hline(rect.x_range().shrink(6.0), rect.center().y, Stroke::new(1.0, t.sep));
+}
+
+/// Menu title: what the menu acts on (name, then a monospace detail).
+pub fn menu_header(ui: &mut egui::Ui, title: &str, detail: &str) {
+    let t = theme::t(ui);
+    let w = ui.min_rect().width().max(220.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+    let p = ui.painter();
+    let title = p.layout_no_wrap(title.to_string(), theme::semibold(12.5), t.text);
+    let tw = title.size().x;
+    p.galley(
+        egui::pos2(rect.left() + 10.0, rect.center().y - title.size().y / 2.0),
+        title,
+        t.text,
+    );
+    p.text(
+        egui::pos2(rect.left() + 10.0 + tw + 8.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        detail,
+        theme::mono(11.5),
+        t.faint,
+    );
+}
+
+/// Before a table: egui paints a hovered or dragged column border in the hovered/active text
+/// color (a dark or white line across the whole table). Keep it the plain separator color; the
+/// resize cursor still shows where to drag.
+pub fn quiet_resize_lines(ui: &mut egui::Ui) {
+    let t = theme::t(ui);
+    let w = &mut ui.visuals_mut().widgets;
+    w.hovered.fg_stroke = Stroke::new(1.0, t.sep);
+    w.active.fg_stroke = Stroke::new(1.0, t.sep);
+}
