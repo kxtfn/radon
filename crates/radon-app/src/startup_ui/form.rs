@@ -1,5 +1,5 @@
-//! Свой элемент автозагрузки (ТЗ 5.4.1): форма «Добавить» и список созданных Radon
-//! элементов в `%APPDATA%\Radon\startup.json`.
+//! Our own startup entry (spec 5.4.1): the Add form and the list of entries created by Radon
+//! in `%APPDATA%\Radon\startup.json`.
 
 use std::path::{Path, PathBuf};
 
@@ -7,13 +7,16 @@ use eframe::egui::{self, RichText};
 use radon_core::startup::{self, Kind, Launch};
 use serde::{Deserialize, Serialize};
 
+use crate::apps_ui::{caption, details_header};
 use crate::i18n::l;
+use crate::icons_ui::Icons;
 use crate::lf;
-use crate::{theme, widgets};
+use crate::theme::{self, size};
+use crate::widgets;
 
-// ─────────────────────────── Свои записи ───────────────────────────
+// ─────────────────────────── Our own entries ───────────────────────────
 
-/// Куда записан элемент.
+/// Where the item is written.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum When {
@@ -22,7 +25,7 @@ pub enum When {
     UserRun,
     /// HKLM\…\Run
     MachineRun,
-    /// Задача Планировщика «При входе»
+    /// A Task Scheduler task "At log on"
     Task,
 }
 
@@ -47,11 +50,11 @@ impl When {
     }
 }
 
-/// Элемент, созданный Radon: где он лежит и из чего собран (для изменения).
+/// An item created by Radon: where it lives and what it was built from (for editing).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Own {
     pub when: When,
-    /// Имя значения Run или путь задачи (`\Имя`)
+    /// Run value name or task path (`\Name`)
     pub id: String,
     pub name: String,
     pub file: String,
@@ -100,9 +103,9 @@ pub fn save_own(entries: &[Own]) -> Result<(), String> {
     std::fs::write(p, s).map_err(|e| e.to_string())
 }
 
-// ───────────────────────────── Форма ─────────────────────────────
+// ───────────────────────────── Form ─────────────────────────────
 
-/// Что форма просит сделать.
+/// What the form asks to do.
 pub enum FormAct {
     None,
     Cancel,
@@ -110,12 +113,12 @@ pub enum FormAct {
     Save(Plan, Option<Own>),
 }
 
-/// Готовый к записи элемент.
+/// An item ready to be written.
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub own: Own,
     pub launch: Launch,
-    /// Рабочая папка (для задачи и пробного запуска)
+    /// Working folder (for the task and the test run)
     pub workdir: String,
 }
 
@@ -127,9 +130,9 @@ pub struct Form {
     pub when: When,
     pub delay: u32,
     pub highest: bool,
-    /// Изменяемый элемент (None — новый)
+    /// The item being edited (None for a new one)
     pub editing: Option<Own>,
-    /// Цель ярлыка: для какого файла, (программа, параметры)
+    /// Shortcut target: for which file, (program, arguments)
     lnk: Option<(String, Option<(String, String)>)>,
     pub error: Option<String>,
 }
@@ -201,7 +204,7 @@ impl Form {
         }
     }
 
-    /// Цель ярлыка (разбирается один раз на файл, в отдельном потоке с COM).
+    /// Shortcut target (resolved once per file, on a separate thread with COM).
     fn shortcut_target(&mut self) -> Option<(String, String)> {
         let f = self.file_clean();
         if !f.to_lowercase().ends_with(".lnk") {
@@ -217,7 +220,7 @@ impl Form {
         self.lnk.as_ref().and_then(|(_, t)| t.clone())
     }
 
-    /// Итоговая команда или текст ошибки.
+    /// The final command, or the error text.
     fn plan(&mut self) -> Result<Plan, String> {
         let file = self.file_clean();
         if file.is_empty() {
@@ -272,7 +275,7 @@ impl Form {
         })
     }
 
-    /// «Сохранить» без нажатия (отладочный режим снимка).
+    /// "Save" without a click (debug snapshot mode).
     pub fn save_act(&mut self) -> FormAct {
         match self.plan() {
             Ok(p) => FormAct::Save(p, self.editing.clone()),
@@ -283,37 +286,51 @@ impl Form {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, elevated: bool, busy: bool) -> FormAct {
+    pub fn show(&mut self, ui: &mut egui::Ui, icons: &mut Icons, elevated: bool, busy: bool) -> FormAct {
         let t = theme::t(ui);
         let mut act = FormAct::None;
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.label(
-                RichText::new(if self.editing.is_some() {
-                    l("Edit startup entry", "Изменить элемент автозагрузки")
-                } else {
-                    l("Add to startup", "Добавить в автозагрузку")
-                })
-                .font(theme::semibold(15.0))
-                .color(t.text),
-            );
-        });
-        ui.add_space(6.0);
+        let file = self.file_clean();
+        let title = if self.editing.is_some() {
+            l("Edit startup entry", "Изменить элемент автозагрузки")
+        } else {
+            l("Add to startup", "Добавить в автозагрузку")
+        };
+        details_header(
+            ui,
+            icons,
+            Path::new(&file).is_file().then_some(file.as_str()),
+            title,
+            RichText::new(super::source_text(self.when.kind()))
+                .font(theme::mono(size::SMALL))
+                .color(t.weak),
+        );
+        // The line where the details panel has its tab strip.
+        let (sep, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter()
+            .hline(sep.x_range(), sep.center().y, egui::Stroke::new(1.0, t.line));
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let full = ui.available_width();
+                let mono = theme::mono(size::MONO);
 
-                label(ui, l("File", "Файл"));
+                caption(ui, l("File", "Файл"));
                 ui.horizontal(|ui| {
-                    let browse_w = 84.0;
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let browse = l("Browse…", "Обзор…");
+                    let browse_w = ui
+                        .painter()
+                        .layout_no_wrap(browse.into(), egui::FontId::proportional(12.0), t.text)
+                        .size()
+                        .x
+                        + 16.0;
                     ui.add(
                         egui::TextEdit::singleline(&mut self.file)
+                            .font(mono.clone())
                             .desired_width(full - browse_w - 6.0)
                             .hint_text(r"C:\Program Files\…\program.exe"),
                     );
-                    if widgets::tool_button(ui, None, Some(l("Browse…", "Обзор…")), false, false).clicked()
+                    if widgets::tool_button(ui, None, Some(browse), false, false).clicked()
                         && let Some(p) = startup::pick_file(
                             l("Choose a program to start", "Выберите программу для запуска"),
                             l("Programs and scripts", "Программы и скрипты"),
@@ -323,18 +340,23 @@ impl Form {
                     }
                 });
 
-                label(ui, l("Arguments", "Параметры запуска"));
-                ui.add(egui::TextEdit::singleline(&mut self.args).desired_width(full));
+                caption(ui, l("Arguments", "Параметры запуска"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.args)
+                        .font(mono.clone())
+                        .desired_width(full),
+                );
 
-                label(ui, l("Working folder", "Рабочая папка"));
+                caption(ui, l("Working folder", "Рабочая папка"));
                 let wd_hint = self.default_workdir();
                 ui.add(
                     egui::TextEdit::singleline(&mut self.workdir)
+                        .font(mono.clone())
                         .desired_width(full)
                         .hint_text(wd_hint),
                 );
 
-                label(ui, l("Name", "Название"));
+                caption(ui, l("Name", "Название"));
                 let name_hint = self.default_name();
                 ui.add(
                     egui::TextEdit::singleline(&mut self.name)
@@ -342,61 +364,88 @@ impl Form {
                         .hint_text(name_hint),
                 );
 
-                label(ui, l("When to start", "Когда запускать"));
-                ui.radio_value(&mut self.when, When::UserRun, l("At my sign-in", "При моём входе в систему"));
-                let admin_hint = l("Needs administrator rights", "Нужны права администратора");
-                ui.add_enabled_ui(elevated, |ui| {
-                    ui.radio_value(&mut self.when, When::MachineRun, l("For all users", "Для всех пользователей"))
-                        .on_disabled_hover_text(admin_hint);
-                    ui.radio_value(
-                        &mut self.when,
-                        When::Task,
-                        l(
-                            "With a delay or with highest privileges (scheduled task)",
-                            "С задержкой или с правами администратора (задача Планировщика)",
-                        ),
+                caption(ui, l("When to start", "Когда запускать"));
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if widgets::radio(
+                        ui,
+                        self.when == When::UserRun,
+                        l("At my sign-in", "При моём входе в систему"),
                     )
-                    .on_disabled_hover_text(admin_hint);
+                    .clicked()
+                    {
+                        self.when = When::UserRun;
+                    }
+                    let admin_hint = l("Needs administrator rights", "Нужны права администратора");
+                    ui.add_enabled_ui(elevated, |ui| {
+                        if widgets::radio(
+                            ui,
+                            self.when == When::MachineRun,
+                            l("For all users", "Для всех пользователей"),
+                        )
+                        .on_disabled_hover_text(admin_hint)
+                        .clicked()
+                        {
+                            self.when = When::MachineRun;
+                        }
+                        if widgets::radio(
+                            ui,
+                            self.when == When::Task,
+                            l(
+                                "With a delay or with highest privileges (scheduled task)",
+                                "С задержкой или с правами администратора (задача Планировщика)",
+                            ),
+                        )
+                        .on_disabled_hover_text(admin_hint)
+                        .clicked()
+                        {
+                            self.when = When::Task;
+                        }
+                    });
                 });
                 if !elevated {
-                    ui.label(
-                        RichText::new(l(
+                    hint(
+                        ui,
+                        l(
                             "Options for all users and tasks need administrator rights: restart Radon as administrator.",
                             "Для всех пользователей и задачи нужны права администратора: перезапустите Radon от администратора.",
-                        ))
-                        .size(12.0)
-                        .color(t.weak),
+                        ),
                     );
                 }
                 if self.when == When::Task {
                     ui.horizontal(|ui| {
-                        ui.add_space(22.0);
+                        ui.add_space(20.0);
                         ui.label(l("Delay", "Задержка"));
                         ui.add(egui::DragValue::new(&mut self.delay).range(0..=3600).speed(1.0));
                         ui.label(l("s after sign-in", "с после входа"));
                     });
                     ui.horizontal(|ui| {
-                        ui.add_space(22.0);
-                        ui.checkbox(
-                            &mut self.highest,
+                        ui.add_space(20.0);
+                        if widgets::check(
+                            ui,
+                            self.highest,
                             l(
                                 "Run with highest privileges (no UAC prompt)",
                                 "С правами администратора (без окна UAC)",
                             ),
-                        );
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.highest = !self.highest;
+                        }
                     });
                 } else {
-                    ui.label(
-                        RichText::new(l(
+                    hint(
+                        ui,
+                        l(
                             "Windows starts registry entries without a working folder of their choice; it is used for tasks and the test run.",
                             "Элементы в реестре Windows запускает без выбора рабочей папки; она используется для задачи и пробного запуска.",
-                        ))
-                        .size(12.0)
-                        .color(t.weak),
+                        ),
                     );
                 }
 
-                ui.add_space(4.0);
+                ui.add_space(2.0);
                 let plan = self.plan();
                 match &plan {
                     Ok(p) => {
@@ -415,7 +464,7 @@ impl Form {
                                 p.workdir
                             ),
                         };
-                        widgets::field(ui, l("Will be written to", "Куда будет записано"), RichText::new(place).monospace());
+                        widgets::mono_box(ui, l("Will be written to", "Куда будет записано"), &place);
                     }
                     Err(e) => {
                         ui.label(RichText::new(e).color(t.weak));
@@ -425,7 +474,7 @@ impl Form {
                     ui.label(RichText::new(e).color(t.red));
                 }
 
-                ui.add_space(4.0);
+                ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let ok = plan.is_ok() && !busy;
@@ -454,7 +503,7 @@ impl Form {
                         act = FormAct::Cancel;
                     }
                     if busy {
-                        ui.spinner();
+                        ui.label(RichText::new(l("Loading…", "Загрузка…")).color(t.weak));
                     }
                 });
             });
@@ -463,9 +512,11 @@ impl Form {
     }
 }
 
-fn label(ui: &mut egui::Ui, s: &str) {
+/// A dimmed explanation under a group of options, indented to the option text.
+fn hint(ui: &mut egui::Ui, text: &str) {
     let t = theme::t(ui);
-    ui.add_space(2.0);
-    ui.label(RichText::new(s).size(12.0).color(t.weak));
-    ui.add_space(-5.0);
+    ui.horizontal(|ui| {
+        ui.add_space(20.0);
+        ui.add(egui::Label::new(RichText::new(text).size(size::SMALL).color(t.weak)).wrap());
+    });
 }

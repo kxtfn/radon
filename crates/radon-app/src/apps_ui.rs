@@ -1,30 +1,31 @@
-//! Раздел «Приложения»: программы с видимым окном и деревья их процессов.
+//! Apps section: programs with a visible window and their process trees.
 //!
-//! Окна перечисляет фоновый поток ядра (`radon_core::apps`), один проход на каждый новый
-//! снимок сборщика и только пока раздел на экране. Числа берутся из того же снимка,
-//! что и в «Процессах»: отдельного сбора нет.
+//! Windows are enumerated by a core background thread (`radon_core::apps`), one pass per new
+//! collector snapshot and only while the section is on screen. The numbers come from the same
+//! snapshot as in Processes: there is no separate collection.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Layout, RichText, Sense, text::LayoutJob};
+use eframe::egui::{self, Align, Key as KeyCode, Layout, Modifiers, RichText, Sense, text::LayoutJob};
 use egui_extras::{Column, TableBuilder};
 use radon_core::actions;
 use radon_core::apps::{self, AppList, AppWindow, AppsWorker};
 use radon_core::collector::{Proc, Snapshot};
 
+use crate::fmt;
 use crate::glyphs::{self, Glyph};
 use crate::i18n::l;
 use crate::icons_ui::{self, Icons};
 use crate::lf;
 use crate::procs::{Key, display_name};
 use crate::theme::{self, size};
-use crate::{fmt, widgets};
+use crate::widgets::{self, Scale};
 
-/// Что раздел просит сделать у приложения.
+/// What the section asks the app to do.
 pub enum AppsAction {
-    /// Открыть процесс в разделе «Процессы»
+    /// Open the process in the Processes section
     GoToProcess(u32),
 }
 
@@ -76,14 +77,14 @@ impl ACol {
         }
     }
 
+    /// Width without the cell margins (8 px on each side), as in Processes.
     fn width(self) -> f32 {
         match self {
             ACol::Name | ACol::Title => 0.0,
-            ACol::Status => 112.0,
-            ACol::Cpu => 60.0,
-            ACol::Gpu => 56.0,
-            ACol::Memory => 88.0,
-            ACol::Disk => 80.0,
+            ACol::Status => 96.0,
+            ACol::Cpu | ACol::Gpu => 82.0,
+            ACol::Memory => 102.0,
+            ACol::Disk => 90.0,
         }
     }
 
@@ -99,6 +100,8 @@ impl ACol {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Status {
     Running,
+    /// No visible window: lives in the notification area or in the background
+    Background,
     Suspended,
     NotResponding,
 }
@@ -107,6 +110,7 @@ impl Status {
     fn text(self) -> &'static str {
         match self {
             Status::Running => l("Running", "Выполняется"),
+            Status::Background => l("Background", "В фоне"),
             Status::Suspended => l("Suspended", "Приостановлен"),
             Status::NotResponding => l("Not responding", "Не отвечает"),
         }
@@ -114,22 +118,25 @@ impl Status {
 
     fn color(self, t: &theme::Tokens) -> egui::Color32 {
         match self {
-            Status::Running => t.weak,
+            Status::Running | Status::Background => t.weak,
             Status::Suspended => t.amber,
             Status::NotResponding => t.red,
         }
     }
 }
 
-/// Приложение: процесс с окнами и его дерево процессов на текущем снимке.
+/// An app: a process with windows and its process tree in the current snapshot.
 struct App {
-    /// Ключ главного процесса
+    /// Key of the main process
     key: Key,
     name: String,
     exe: String,
     path: Option<String>,
+    /// Visible windows; empty for a background app
     windows: Vec<AppWindow>,
-    /// (индекс в snap.procs, глубина) в порядке обхода; главный процесс первым
+    /// Hidden main windows of a background app ("Switch to" shows the first one again)
+    hidden: Vec<AppWindow>,
+    /// (index in snap.procs, depth) in traversal order; the main process comes first
     tree: Vec<(usize, u16)>,
     status: Status,
     cpu: f32,
@@ -139,13 +146,25 @@ struct App {
     threads: u64,
 }
 
+impl App {
+    /// Windows that "Switch to" and "End task" act on: the visible ones, or the hidden main
+    /// windows of a background app.
+    fn targets(&self) -> &[AppWindow] {
+        if self.windows.is_empty() {
+            &self.hidden
+        } else {
+            &self.windows
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Row {
     App(usize),
     Proc { app: usize, idx: usize, depth: u16 },
 }
 
-/// Выбранная строка: строка приложения или строка процесса в развёрнутом дереве.
+/// The selected row: an app row or a process row in an expanded tree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowId {
     App(Key),
@@ -170,11 +189,19 @@ struct ViewKey {
     expanded: u64,
 }
 
+/// Tabs of the details panel.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Tab {
+    #[default]
+    General,
+    Processes,
+}
+
 enum Act {
     Select(RowId),
     Toggle(Key),
     Sort(ACol),
-    /// Переключиться на приложение (на конкретное окно, если указан номер)
+    /// Switch to the app (to a specific window if an index is given)
     SwitchTo(Key, Option<usize>),
     EndTask(Key),
     KillTree(Key),
@@ -184,20 +211,9 @@ enum Act {
 
 struct Confirm {
     name: String,
-    /// Сначала дочерние, потом родители
+    /// Children first, then parents
     keys: Vec<Key>,
     critical: bool,
-}
-
-/// Нажатия, которые общий обработчик клавиш окна забирает себе: ловим их по состоянию «нажата».
-#[derive(Default, Clone, Copy, PartialEq)]
-struct Keys {
-    find: bool,
-    del: bool,
-    up: bool,
-    down: bool,
-    enter: bool,
-    esc: bool,
 }
 
 pub struct AppsPage {
@@ -216,15 +232,15 @@ pub struct AppsPage {
     expanded_ver: u64,
     selected: Option<RowId>,
     scroll_to: Option<usize>,
+    tab: Tab,
     confirm: Option<Confirm>,
     error: Option<(String, Instant)>,
-    keys: Keys,
-    /// Режим снимка: выбрать и развернуть приложение по имени exe
+    /// Snapshot mode: select and expand an app by exe name
     shot_select: Option<String>,
 }
 
 impl AppsPage {
-    /// Ничего не запускает: поток перечисления окон появится при первом показе раздела.
+    /// Starts nothing: the window enumeration thread appears when the section is first shown.
     pub fn new(_ctx: &egui::Context) -> Self {
         Self {
             worker: None,
@@ -242,9 +258,9 @@ impl AppsPage {
             expanded_ver: 0,
             selected: None,
             scroll_to: None,
+            tab: Tab::General,
             confirm: None,
             error: None,
-            keys: Keys::default(),
             shot_select: crate::shot::Shot::enabled()
                 .then(|| std::env::var("RADON_SHOT_SELECT").ok())
                 .flatten()
@@ -258,7 +274,7 @@ impl AppsPage {
             let c = ctx.clone();
             AppsWorker::spawn(Arc::new(move || c.request_repaint()))
         });
-        // Один проход по окнам на каждый новый снимок: тот же интервал, что у сборщика.
+        // One pass over the windows per new snapshot: the same interval as the collector.
         let refresh = self.requested_seq != snap.seq;
         self.requested_seq = snap.seq;
         if let Some(l) = worker.fetch(refresh, Duration::from_millis(15)) {
@@ -269,7 +285,7 @@ impl AppsPage {
         self.shot_setup();
 
         let mut acts = Vec::new();
-        // В режиме снимка окно может оказаться в фокусе: случайные нажатия не должны трогать чужие окна.
+        // In snapshot mode the window may get focus: stray key presses must not touch other windows.
         if self.confirm.is_none() && !crate::shot::Shot::enabled() {
             self.keyboard(&ctx, &mut acts);
         }
@@ -279,18 +295,22 @@ impl AppsPage {
             .selected
             .and_then(|s| self.apps.iter().position(|a| a.key == s.app()));
         if let Some(i) = sel_app {
+            let tab = &mut self.tab;
+            let app = &self.apps[i];
             egui::Panel::right("apps-details")
                 .resizable(true)
                 .default_size(size::DETAILS)
                 .size_range(280.0..=760.0)
                 .frame(egui::Frame::new().fill(t.panel))
-                .show(ui, |ui| details(ui, snap, &self.apps[i], icons, &mut acts));
+                .show(ui, |ui| details(ui, tab, snap, app, icons, &mut acts));
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         self.toolbar(ui);
         ui.spacing_mut().item_spacing.y = 6.0;
         if self.list_ver == 0 || snap.seq == 0 {
-            ui.centered_and_justified(|ui| ui.spinner());
+            ui.centered_and_justified(|ui| {
+                ui.label(RichText::new(l("Loading…", "Загрузка…")).color(t.weak));
+            });
         } else if self.rows.is_empty() {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| {
@@ -312,7 +332,7 @@ impl AppsPage {
         out
     }
 
-    /// Пересчитывает приложения и строки только когда что-то поменялось.
+    /// Rebuilds the apps and rows only when something changed.
     fn rebuild(&mut self, snap: &Snapshot) {
         let key = ViewKey {
             seq: snap.seq,
@@ -349,7 +369,7 @@ impl AppsPage {
                 }));
             }
         }
-        // Приложение закрылось — снимаем выбор, панель подробностей скрывается.
+        // The app has closed: drop the selection, which hides the details panel.
         if self.list_ver > 0
             && let Some(s) = self.selected
             && !self.apps.iter().any(|a| a.key == s.app())
@@ -381,28 +401,34 @@ impl AppsPage {
             self.selected = Some(RowId::App(a.key));
             self.expanded.insert(a.key);
             self.expanded_ver += 1;
+            if let Ok(tab) = std::env::var("RADON_SHOT_TAB")
+                && tab == "processes"
+            {
+                self.tab = Tab::Processes;
+            }
         }
         self.shot_select = None;
     }
 
+    /// Section shortcuts. The window-wide handler only takes keys while Processes is open,
+    /// so the keys are consumed here directly.
     fn keyboard(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
-        let now = ctx.input(|i| {
-            let plain = !i.modifiers.any();
-            Keys {
-                find: i.modifiers.command && i.key_down(egui::Key::F),
-                del: plain && i.key_down(egui::Key::Delete),
-                up: plain && i.key_down(egui::Key::ArrowUp),
-                down: plain && i.key_down(egui::Key::ArrowDown),
-                enter: plain && i.key_down(egui::Key::Enter),
-                esc: i.key_down(egui::Key::Escape),
-            }
+        // While a text field has focus, Delete, Enter and the arrows belong to it.
+        let typing = ctx.text_edit_focused();
+        let (find, esc, del, enter, up, down) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, KeyCode::F),
+                i.consume_key(Modifiers::NONE, KeyCode::Escape),
+                !typing && i.consume_key(Modifiers::NONE, KeyCode::Delete),
+                !typing && i.consume_key(Modifiers::NONE, KeyCode::Enter),
+                !typing && i.consume_key(Modifiers::NONE, KeyCode::ArrowUp),
+                !typing && i.consume_key(Modifiers::NONE, KeyCode::ArrowDown),
+            )
         });
-        let prev = std::mem::replace(&mut self.keys, now);
-        let typing = ctx.memory(|m| m.has_focus(self.search_id));
-        if now.find && !prev.find {
+        if find {
             ctx.memory_mut(|m| m.request_focus(self.search_id));
         }
-        if now.esc && !prev.esc {
+        if esc {
             if typing {
                 self.search.clear();
                 ctx.memory_mut(|m| m.surrender_focus(self.search_id));
@@ -410,94 +436,39 @@ impl AppsPage {
                 self.selected = None;
             }
         }
-        if typing {
-            return;
-        }
         let app = self.selected.map(|s| s.app());
-        if now.del
-            && !prev.del
-            && let Some(k) = app
-        {
+        if del && let Some(k) = app {
             acts.push(Act::EndTask(k));
         }
-        if now.enter
-            && !prev.enter
-            && let Some(k) = app
-        {
+        if enter && let Some(k) = app {
             acts.push(Act::SwitchTo(k, None));
         }
-        if now.up && !prev.up {
+        if up {
             acts.push(Act::Step(-1));
         }
-        if now.down && !prev.down {
+        if down {
             acts.push(Act::Step(1));
-        }
-    }
-
-    fn search_field(&mut self, ui: &mut egui::Ui, width: f32) {
-        let t = theme::t(ui);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, size::CONTROL), Sense::hover());
-        let focused = ui.ctx().memory(|m| m.has_focus(self.search_id));
-        ui.painter().rect(
-            rect,
-            3.0,
-            t.field,
-            egui::Stroke::new(1.0, if focused { t.accent } else { t.line }),
-            egui::StrokeKind::Inside,
-        );
-        let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(16.0, 0.0), egui::vec2(16.0, 16.0));
-        glyphs::paint(ui.painter(), icon, Glyph::Search, t.weak);
-        let kbd = ui
-            .painter()
-            .layout_no_wrap("Ctrl+F".into(), egui::FontId::proportional(11.0), t.faint);
-        let kbd_w = kbd.size().x;
-        if self.search.is_empty() {
-            ui.painter().galley(
-                egui::pos2(rect.right() - 8.0 - kbd_w, rect.center().y - kbd.size().y / 2.0),
-                kbd,
-                t.faint,
-            );
-        }
-        let edit_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + 30.0, rect.top() + 1.0),
-            egui::pos2(rect.right() - 12.0 - kbd_w, rect.bottom() - 1.0),
-        );
-        let hint = if width < 230.0 {
-            l("Search", "Поиск")
-        } else {
-            l("Search: name, title or PID", "Поиск: имя, заголовок или PID")
-        };
-        ui.put(
-            edit_rect,
-            egui::TextEdit::singleline(&mut self.search)
-                .id(self.search_id)
-                .frame(egui::Frame::NONE)
-                .hint_text(RichText::new(hint).color(t.weak))
-                .align(egui::Align2::LEFT_CENTER)
-                .margin(egui::Margin::ZERO),
-        );
-        // `put` ставит курсор за полем ввода, а не за рамкой: следующий элемент — после рамки.
-        let gap = rect.right() - ui.cursor().left();
-        if gap > 0.0 {
-            ui.add_space(gap);
         }
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let t = theme::t(ui);
-        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::TOOLBAR), Sense::hover());
-        ui.painter().rect_filled(bar, 0.0, t.panel);
-        ui.painter()
-            .hline(bar.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0, t.line));
-        let inner = bar.shrink2(egui::vec2(8.0, 0.0));
+        let inner = toolbar_bar(ui);
         let n = self.apps.len();
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(inner)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                let width = (ui.available_width() - 330.0).clamp(140.0, 264.0);
-                self.search_field(ui, width);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let width = (ui.available_width() - 330.0).clamp(140.0, 240.0);
+                search_field(
+                    ui,
+                    &mut self.search,
+                    self.search_id,
+                    width,
+                    l("Search: name, title or PID", "Поиск: имя, заголовок или PID"),
+                );
                 ui.add_space(6.0);
                 if self.list_ver > 0 {
                     ui.label(
@@ -525,8 +496,8 @@ impl AppsPage {
     }
 
     fn table(&mut self, ui: &mut egui::Ui, snap: &Snapshot, icons: &mut Icons, acts: &mut Vec<Act>) {
-        // В узкой таблице (открыта панель подробностей) заголовок окна не помещается:
-        // он есть в подробностях, а столбец прячем, чтобы числа не наезжали на панель.
+        // In a narrow table (details panel open) the window title does not fit: it is shown
+        // in the details, and the column is hidden so the numbers do not run under the panel.
         let cols: Vec<ACol> = ACol::ALL
             .into_iter()
             .filter(|&c| c != ACol::Title || ui.available_width() >= 760.0)
@@ -539,8 +510,8 @@ impl AppsPage {
             .cell_layout(Layout::left_to_right(Align::Center));
         for &c in &cols {
             tb = tb.column(match c {
-                // Имя и заголовок делят свободное место поровну и пересчитываются под окно каждый кадр:
-                // с открытой панелью подробностей таблица должна уместиться в ~660 px.
+                // Name and title share the free space and follow the window size every frame:
+                // with the details panel open the table has to fit into about 660 px.
                 ACol::Name => Column::remainder().at_least(150.0).clip(true).resizable(false),
                 ACol::Title => Column::remainder().at_least(90.0).clip(true).resizable(false),
                 _ => Column::initial(c.width()).at_least(40.0).clip(true),
@@ -549,31 +520,21 @@ impl AppsPage {
         if let Some(r) = self.scroll_to.take() {
             tb = tb.scroll_to_row(r, None);
         }
-        let lead = Leaders::of(&self.apps);
+        let disk_lead = disk_lead(&self.apps);
         let (sort, desc) = (self.sort, self.desc);
         let apps = &self.apps;
         let rows = &self.rows;
         let expanded = &self.expanded;
         let selected = self.selected;
-        let ncols = cols.len();
         tb.header(size::HEADER, |mut h| {
-            for (i, &c) in cols.iter().enumerate() {
+            for &c in &cols {
                 h.col(|ui| {
-                    let t = theme::t(ui);
-                    let inner = ui.max_rect();
-                    let outer = inner.expand2(egui::vec2(8.0, 0.0));
-                    if i + 1 < ncols {
-                        ui.painter()
-                            .vline(outer.right() - 0.5, outer.y_range(), egui::Stroke::new(1.0, t.line));
-                    }
-                    let hit = outer.shrink2(egui::vec2(6.0, 0.0));
-                    let mut r = ui.interact(hit, ui.scope_id().with(("apps-hdr", i)), Sense::click());
-                    let sorted = sort == c;
-                    let color = if sorted || r.hovered() { t.text } else { t.weak };
-                    header_label(ui, inner, c, sorted.then_some(desc), color);
-                    if let Some(hint) = c.hint() {
-                        r = r.on_hover_text(hint);
-                    }
+                    let sorted = (sort == c).then_some(desc);
+                    let r = header_cell(ui, ("apps-hdr", c as usize), c.title(), c.numeric(), sorted);
+                    let r = match c.hint() {
+                        Some(hint) => r.on_hover_text(hint),
+                        None => r,
+                    };
                     if r.clicked() {
                         acts.push(Act::Sort(c));
                     }
@@ -590,21 +551,10 @@ impl AppsPage {
                 let sel = selected == Some(id);
                 row.set_selected(sel);
                 for &c in &cols {
-                    row.col(|ui| {
-                        if sel && c == ACol::Name {
-                            // Полоса 2 px акцентного цвета у выбранной строки.
-                            let outer = ui.max_rect().expand2(egui::vec2(8.0, 0.0));
-                            let stripe =
-                                egui::Rect::from_min_size(outer.left_top(), egui::vec2(2.0, outer.height() + 1.0));
-                            ui.painter()
-                                .with_clip_rect(ui.clip_rect().expand2(egui::vec2(8.0, 1.0)))
-                                .rect_filled(stripe, 0.0, theme::t(ui).accent);
-                        }
-                        match r {
-                            Row::App(_) => app_cell(ui, c, app, sel, &lead, snap, expanded, icons, acts),
-                            Row::Proc { idx, depth, .. } => {
-                                proc_cell(ui, c, &snap.procs[idx], depth, sel, &lead, snap.mem_total, icons)
-                            }
+                    row.col(|ui| match r {
+                        Row::App(_) => app_cell(ui, c, app, sel, disk_lead, snap, expanded, icons, acts),
+                        Row::Proc { idx, depth, .. } => {
+                            proc_cell(ui, c, &snap.procs[idx], depth, sel, disk_lead, snap.mem_total, icons)
                         }
                     });
                 }
@@ -667,7 +617,7 @@ impl AppsPage {
                 }
                 Act::SwitchTo(k, w) => {
                     let Some(app) = self.app_by_key(k) else { continue };
-                    let Some(win) = app.windows.get(w.unwrap_or(0)).cloned() else {
+                    let Some(win) = app.targets().get(w.unwrap_or(0)).cloned() else {
                         continue;
                     };
                     if let Err(e) = apps::switch_to(&win) {
@@ -676,14 +626,14 @@ impl AppsPage {
                 }
                 Act::EndTask(k) => {
                     let Some(app) = self.app_by_key(k) else { continue };
-                    let errors: Vec<String> = app.windows.iter().filter_map(|w| apps::close(w).err()).collect();
+                    let errors: Vec<String> = app.targets().iter().filter_map(|w| apps::close(w).err()).collect();
                     if let Some(e) = errors.into_iter().next() {
                         self.fail(l("Could not end the task", "Не удалось снять задачу"), e);
                     }
                 }
                 Act::KillTree(k) => {
                     let Some(app) = self.app_by_key(k) else { continue };
-                    // Обход дерева идёт от корня, завершаем в обратном порядке: сначала дочерние.
+                    // The tree is walked from the root; end it in reverse order, children first.
                     let procs: Vec<&Proc> = app.tree.iter().map(|&(i, _)| &snap.procs[i]).collect();
                     self.confirm = Some(Confirm {
                         name: app.name.clone(),
@@ -764,7 +714,7 @@ impl AppsPage {
         }
         let mut errors = vec![];
         for k in c.keys {
-            // PID мог смениться хозяином, пока открыт вопрос: завершаем только тот же процесс.
+            // The PID may have been reused while the question was open: end only the same process.
             if !snap.get(k.0).is_some_and(|p| p.key() == k) {
                 continue;
             }
@@ -781,7 +731,7 @@ impl AppsPage {
     }
 }
 
-// ───────────────────────────── Данные ─────────────────────────────
+// ───────────────────────────── Data ─────────────────────────────
 
 fn build_apps(snap: &Snapshot, list: &AppList) -> Vec<App> {
     let mut kids: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -792,14 +742,21 @@ fn build_apps(snap: &Snapshot, list: &AppList) -> Vec<App> {
             kids.entry(pi).or_default().push(i);
         }
     }
-    // Программа, запущенная из другой программы, — отдельное приложение, а не её часть.
-    let roots: HashSet<u32> = list.apps.iter().map(|a| a.pid).collect();
-    let mut out = Vec::with_capacity(list.apps.len());
-    for a in &list.apps {
-        let Some(&ri) = snap.index.get(&a.pid) else { continue };
+    let visible: HashSet<u32> = list.apps.iter().map(|a| a.pid).collect();
+    let background = background_roots(snap, list, &visible);
+    // A program started by another program is a separate app, not a part of it.
+    let roots: HashSet<u32> = visible.iter().chain(background.iter()).copied().collect();
+    let entries = list
+        .apps
+        .iter()
+        .map(|a| (a.pid, a.windows.as_slice(), false))
+        .chain(background.iter().map(|&pid| (pid, &[][..], true)));
+    let mut out = Vec::with_capacity(list.apps.len() + background.len());
+    for (pid, windows, bg) in entries {
+        let Some(&ri) = snap.index.get(&pid) else { continue };
         let root = &snap.procs[ri];
-        // Всё, что запущено с рабочего стола, — дети оболочки; у неё берём только свои процессы.
-        let shell = a.pid == list.shell_pid;
+        // Everything started from the desktop is a child of the shell; take only its own processes.
+        let shell = pid == list.shell_pid;
         let mut tree = Vec::new();
         let mut stack = vec![(ri, 0u16)];
         while let Some((i, d)) = stack.pop() {
@@ -835,10 +792,20 @@ fn build_apps(snap: &Snapshot, list: &AppList) -> Vec<App> {
             disk += p.io_rate;
             threads += p.raw.threads as u64;
         }
+        // Hidden main windows of the whole tree: Steam's window belongs to steamwebhelper.
+        let hidden: Vec<AppWindow> = if bg {
+            tree.iter()
+                .flat_map(|&(i, _)| list.hidden_of(snap.procs[i].raw.pid).iter().cloned())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let status = if root.raw.suspended {
             Status::Suspended
-        } else if a.windows.iter().any(|w| w.hung) {
+        } else if windows.iter().chain(&hidden).any(|w| w.hung) {
             Status::NotResponding
+        } else if bg {
+            Status::Background
         } else {
             Status::Running
         };
@@ -854,7 +821,8 @@ fn build_apps(snap: &Snapshot, list: &AppList) -> Vec<App> {
             name,
             exe: root.raw.name.clone(),
             path: root.info.path.clone(),
-            windows: a.windows.clone(),
+            windows: windows.to_vec(),
+            hidden,
             tree,
             status,
             cpu: cpu.min(100.0),
@@ -865,6 +833,65 @@ fn build_apps(snap: &Snapshot, list: &AppList) -> Vec<App> {
         });
     }
     out
+}
+
+/// Background apps: programs without a visible window that still belong to the user, such as
+/// Discord or Telegram minimized to the notification area, Steam or ShareX. A process counts if
+/// it runs in the user's session under the user's account (taken from the shell, or from Radon
+/// itself), its file is not under the Windows folder (system components), and it owns at least
+/// one top-level window, visible or not (console tools and pure workers have none). It is the
+/// root of an app only if no ancestor up to the shell is already an app or such a process:
+/// helpers (Discord's renderers, steamwebhelper under Steam) stay in their parent's tree.
+/// Returns the PIDs of the roots, sorted.
+fn background_roots(snap: &Snapshot, list: &AppList, visible: &HashSet<u32>) -> Vec<u32> {
+    let shell = list.shell_pid;
+    let Some(me) = snap.get(shell).or_else(|| snap.get(std::process::id())) else {
+        return Vec::new();
+    };
+    let user = |p: &Proc| p.info.user_full.clone().or_else(|| p.info.user.clone());
+    let Some(my_user) = user(me) else {
+        return Vec::new();
+    };
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let windir = format!("{}\\", windir.trim_end_matches('\\').to_lowercase());
+    let candidates: HashSet<u32> = snap
+        .procs
+        .iter()
+        .filter(|p| {
+            !visible.contains(&p.raw.pid)
+                && p.raw.session == me.raw.session
+                && list.has_window(p.raw.pid)
+                && p.info
+                    .path
+                    .as_deref()
+                    .is_some_and(|x| !x.to_lowercase().starts_with(&windir))
+                && user(p).as_deref() == Some(my_user.as_str())
+        })
+        .map(|p| p.raw.pid)
+        .collect();
+    let listed = |pid: u32| candidates.contains(&pid) || (pid != shell && visible.contains(&pid));
+    let mut roots: Vec<u32> = candidates
+        .iter()
+        .copied()
+        .filter(|&pid| {
+            let Some(mut cur) = snap.get(pid) else { return false };
+            for _ in 0..64 {
+                let Some(par) = snap.parent_of(&cur.raw) else {
+                    return true;
+                };
+                if par.raw.pid == shell {
+                    return true;
+                }
+                if listed(par.raw.pid) {
+                    return false;
+                }
+                cur = par;
+            }
+            true
+        })
+        .collect();
+    roots.sort_unstable();
+    roots
 }
 
 fn matches(a: &App, snap: &Snapshot, q: &str) -> bool {
@@ -893,36 +920,15 @@ fn compare(a: &App, b: &App, c: ACol) -> std::cmp::Ordering {
     }
 }
 
-// ───────────────────────────── Таблица ─────────────────────────────
+// ───────────────────────────── Table ─────────────────────────────
 
-/// Лидеры столбцов среди приложений: полоса нагрузки считается от самого большого значения
-/// (с нижней границей, чтобы мелочь не рисовала полные полосы) — как в «Процессах».
-struct Leaders {
-    cpu: f32,
-    gpu: f32,
-    mem: f32,
-    disk: f32,
+/// Disk column leader: the scale is relative to the largest value (with a floor, so small
+/// background I/O does not fill the whole scale), as in Processes.
+fn disk_lead(apps: &[App]) -> f32 {
+    apps.iter().fold(MB, |m, a| m.max(a.disk as f32))
 }
 
 const MB: f32 = 1024.0 * 1024.0;
-
-impl Leaders {
-    fn of(apps: &[App]) -> Self {
-        let mut l = Leaders {
-            cpu: 10.0,
-            gpu: 10.0,
-            mem: 256.0 * MB,
-            disk: MB,
-        };
-        for a in apps {
-            l.cpu = l.cpu.max(a.cpu);
-            l.gpu = l.gpu.max(a.gpu);
-            l.mem = l.mem.max(a.mem as f32);
-            l.disk = l.disk.max(a.disk as f32);
-        }
-        l
-    }
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Level {
@@ -944,40 +950,25 @@ fn level(v: f32, high: f32, critical: f32, zero: f32) -> Level {
     }
 }
 
-/// Число справа и полоса нагрузки 2 px у нижнего края ячейки (как `procs::number`).
-fn number(ui: &mut egui::Ui, text: String, frac: f32, lv: Level, sel: bool) {
+/// Monospace number on the right and the 8-segment scale on the left (as `procs::number`).
+fn number(ui: &mut egui::Ui, text: String, scale: Scale, lv: Level, sel: bool) {
     let t = theme::t(ui);
     let inner = ui.max_rect();
     let color = match lv {
-        Level::Zero if sel => t.weak,
+        _ if sel => t.seltext,
         Level::Zero => t.faint,
         Level::Critical => t.red,
         _ => t.text,
     };
-    let font = match lv {
-        Level::High | Level::Critical => theme::semibold(13.0),
-        _ => egui::FontId::proportional(13.0),
-    };
-    if lv != Level::Zero {
-        let w = (inner.width() * frac.clamp(0.0, 1.0)).max(2.0);
-        let bar_color = match lv {
-            _ if sel => t.weak,
-            Level::Critical => t.red,
-            Level::High => t.text,
-            _ => t.load,
-        };
-        let bar = egui::Rect::from_min_max(
-            egui::pos2(inner.right() - w, inner.bottom() - 2.0),
-            inner.right_bottom(),
-        );
-        ui.painter().rect_filled(bar, 0.0, bar_color);
+    if inner.width() > Scale::WIDTH8 + 40.0 {
+        scale.paint(ui.painter(), t, inner.left_center(), 10.0);
     }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.add(egui::Label::new(RichText::new(text).font(font).color(color)).selectable(false));
+        ui.add(egui::Label::new(RichText::new(text).font(theme::mono(size::MONO)).color(color)).selectable(false));
     });
 }
 
-/// Четыре числовых столбца: одинаково для строки приложения и строки процесса.
+/// The four numeric columns: the same for app rows and process rows.
 #[allow(clippy::too_many_arguments)]
 fn numbers(
     ui: &mut egui::Ui,
@@ -986,21 +977,44 @@ fn numbers(
     gpu: f32,
     mem: u64,
     disk: u64,
-    lead: &Leaders,
+    disk_lead: f32,
     mem_total: u64,
     sel: bool,
 ) {
     match c {
-        ACol::Cpu => number(ui, fmt::pct(cpu), cpu / lead.cpu, level(cpu, 50.0, 85.0, 0.05), sel),
-        ACol::Gpu => number(ui, fmt::pct(gpu), gpu / lead.gpu, level(gpu, 50.0, 85.0, 0.05), sel),
+        ACol::Cpu => number(
+            ui,
+            fmt::pct(cpu),
+            Scale::frac(cpu / 100.0, sel),
+            level(cpu, 50.0, 85.0, 0.05),
+            sel,
+        ),
+        ACol::Gpu => number(
+            ui,
+            fmt::pct(gpu),
+            Scale::frac(gpu / 100.0, sel),
+            level(gpu, 50.0, 85.0, 0.05),
+            sel,
+        ),
         ACol::Memory => {
-            let v = mem as f32;
             let total = mem_total.max(1) as f32;
+            // One segment is 128 MB.
+            let filled = if mem == 0 {
+                0
+            } else {
+                (mem.div_ceil(128 << 20) as usize).min(8)
+            };
+            let scale = Scale {
+                filled,
+                total: 8,
+                warn_from: 6,
+                selected: sel,
+            };
             number(
                 ui,
                 fmt::bytes(mem),
-                v / lead.mem,
-                level(v / total, 0.10, 0.25, 0.0),
+                scale,
+                level(mem as f32 / total, 0.10, 0.25, 0.0),
                 sel,
             )
         }
@@ -1009,7 +1023,7 @@ fn numbers(
             number(
                 ui,
                 fmt::rate(disk),
-                v / lead.disk,
+                Scale::frac(v / disk_lead, sel),
                 level(v, 50.0 * MB, 200.0 * MB, 0.05 * MB),
                 sel,
             )
@@ -1018,25 +1032,111 @@ fn numbers(
     }
 }
 
-/// Подпись заголовка: 12 px, у отсортированного — треугольник.
-fn header_label(ui: &mut egui::Ui, inner: egui::Rect, c: ACol, sort_desc: Option<bool>, color: egui::Color32) {
-    let p = ui.painter();
-    let galley = p.layout_no_wrap(c.title().to_string(), egui::FontId::proportional(12.0), color);
-    let tri = if sort_desc.is_some() { 12.0 } else { 0.0 };
-    let w = galley.size().x + tri;
-    let x = if c.numeric() { inner.right() - w } else { inner.left() };
-    let y = inner.center().y - galley.size().y / 2.0;
-    p.galley(egui::pos2(x, y), galley.clone(), color);
-    if let Some(desc) = sort_desc {
-        let r = egui::Rect::from_center_size(
-            egui::pos2(x + galley.size().x + 7.0, inner.center().y),
-            egui::vec2(12.0, 12.0),
+/// The 36 px toolbar strip: `panel` fill with a 1 px line at the bottom. Returns the inner rect.
+pub(crate) fn toolbar_bar(ui: &mut egui::Ui) -> egui::Rect {
+    let t = theme::t(ui);
+    let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::TOOLBAR), Sense::hover());
+    ui.painter().rect_filled(bar, 0.0, t.panel);
+    ui.painter()
+        .hline(bar.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0, t.line));
+    bar.shrink2(egui::vec2(6.0, 0.0))
+}
+
+/// Toolbar search field, as in Processes: 24 px, radius 2, 14 px glyph, Ctrl+F hint.
+pub(crate) fn search_field(ui: &mut egui::Ui, text: &mut String, id: egui::Id, width: f32, long_hint: &str) {
+    let t = theme::t(ui);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, size::CONTROL), Sense::hover());
+    let focused = ui.ctx().memory(|m| m.has_focus(id));
+    ui.painter().rect(
+        rect,
+        2.0,
+        t.field,
+        egui::Stroke::new(1.0, if focused { t.accent } else { t.line }),
+        egui::StrokeKind::Inside,
+    );
+    let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(14.0, 0.0), egui::vec2(14.0, 14.0));
+    glyphs::paint(ui.painter(), icon, Glyph::Search, t.weak);
+    let kbd = ui
+        .painter()
+        .layout_no_wrap("Ctrl+F".into(), egui::FontId::proportional(11.0), t.faint);
+    let kbd_w = kbd.size().x;
+    // The Ctrl+F hint does not fit into a narrow field.
+    let wide = width >= 220.0;
+    if text.is_empty() && wide {
+        ui.painter().galley(
+            egui::pos2(rect.right() - 8.0 - kbd_w, rect.center().y - kbd.size().y / 2.0),
+            kbd,
+            t.faint,
         );
-        glyphs::paint(p, r, if desc { Glyph::SortDown } else { Glyph::SortUp }, color);
+    }
+    let edit_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 27.0, rect.top() + 1.0),
+        egui::pos2(
+            rect.right() - if wide { 12.0 + kbd_w } else { 6.0 },
+            rect.bottom() - 1.0,
+        ),
+    );
+    let hint = if width < 230.0 {
+        l("Search", "Поиск")
+    } else {
+        long_hint
+    };
+    ui.put(
+        edit_rect,
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .hint_text(RichText::new(hint).size(12.0).color(t.faint))
+            .font(egui::FontId::proportional(12.0))
+            .align(egui::Align2::LEFT_CENTER)
+            .margin(egui::Margin::ZERO),
+    );
+    // `put` leaves the cursor after the text edit, not after the frame: move it past the frame.
+    let gap = rect.right() + ui.spacing().item_spacing.x - ui.cursor().left();
+    if gap > 0.0 {
+        ui.add_space(gap);
     }
 }
 
-/// Текст одной строкой с приглушённым хвостом, обрезается многоточием.
+/// Table header cell as in Processes: 11.5 px title (right-aligned for numbers), the sorted
+/// column in text colour with a triangle, a vertical separator in `line` on the right.
+/// Returns the click response of the cell.
+pub(crate) fn header_cell(
+    ui: &mut egui::Ui,
+    id: (&'static str, usize),
+    title: &str,
+    numeric: bool,
+    sort_desc: Option<bool>,
+) -> egui::Response {
+    let t = theme::t(ui);
+    let inner = ui.max_rect();
+    let outer = inner.expand2(egui::vec2(8.0, 0.0));
+    ui.painter()
+        .vline(outer.right() - 0.5, outer.y_range(), egui::Stroke::new(1.0, t.line));
+    // The edges stay free: the column resize handles are there.
+    let hit = outer.shrink2(egui::vec2(6.0, 0.0));
+    let r = ui.interact(hit, ui.scope_id().with(id), Sense::click());
+    let color = if sort_desc.is_some() || r.hovered() {
+        t.text
+    } else {
+        t.weak
+    };
+    let p = ui.painter();
+    let galley = p.layout_no_wrap(title.to_string(), egui::FontId::proportional(size::SMALL), color);
+    let tri = if sort_desc.is_some() { 12.0 } else { 0.0 };
+    let w = galley.size().x + tri;
+    let x = if numeric { inner.right() - w } else { inner.left() };
+    let y = inner.center().y - galley.size().y / 2.0;
+    let gw = galley.size().x;
+    p.galley(egui::pos2(x, y), galley, color);
+    if let Some(desc) = sort_desc {
+        let r = egui::Rect::from_center_size(egui::pos2(x + gw + 7.0, inner.center().y), egui::vec2(12.0, 12.0));
+        glyphs::paint(p, r, if desc { Glyph::SortDown } else { Glyph::SortUp }, color);
+    }
+    r
+}
+
+/// Single-line text with a dimmed tail, truncated with an ellipsis.
 fn text_with_tail(
     ui: &mut egui::Ui,
     text: &str,
@@ -1044,7 +1144,7 @@ fn text_with_tail(
     tail: Option<String>,
     tail_color: egui::Color32,
 ) {
-    let font = egui::FontId::proportional(13.0);
+    let font = egui::FontId::proportional(size::TEXT);
     let mut job = LayoutJob::default();
     job.append(
         text,
@@ -1069,14 +1169,19 @@ fn text_with_tail(
     ui.add(egui::Label::new(job).selectable(false).truncate());
 }
 
-/// Имя с иконкой и приглушённым PID справа (как в «Процессах»).
-fn name_cell(ui: &mut egui::Ui, icons: &mut Icons, path: Option<&str>, pid: u32, add: impl FnOnce(&mut egui::Ui)) {
-    let t = theme::t(ui);
+/// Name with an icon and a dimmed monospace PID on the right.
+fn name_cell(
+    ui: &mut egui::Ui,
+    icons: &mut Icons,
+    path: Option<&str>,
+    pid: u32,
+    pid_color: egui::Color32,
+    add: impl FnOnce(&mut egui::Ui),
+) {
     icons.show(ui, path);
     ui.add_space(6.0);
-    let pid_g = ui
-        .painter()
-        .layout_no_wrap(pid.to_string(), egui::FontId::proportional(12.0), t.weak);
+    let font = theme::mono(size::SMALL);
+    let pid_g = ui.painter().layout_no_wrap(pid.to_string(), font.clone(), pid_color);
     let name_w = (ui.available_width() - pid_g.size().x - 8.0).max(20.0);
     ui.allocate_ui_with_layout(
         egui::vec2(name_w, size::ROW),
@@ -1087,8 +1192,17 @@ fn name_cell(ui: &mut egui::Ui, icons: &mut Icons, path: Option<&str>, pid: u32,
         },
     );
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.add(egui::Label::new(RichText::new(pid.to_string()).size(12.0).color(t.weak)).selectable(false));
+        ui.add(egui::Label::new(RichText::new(pid.to_string()).font(font).color(pid_color)).selectable(false));
     });
+}
+
+fn status_label(ui: &mut egui::Ui, s: Status, sel: bool) {
+    let t = theme::t(ui);
+    ui.add(
+        egui::Label::new(RichText::new(s.text()).color(if sel { t.seltext } else { s.color(t) }))
+            .selectable(false)
+            .truncate(),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1097,13 +1211,15 @@ fn app_cell(
     c: ACol,
     a: &App,
     sel: bool,
-    lead: &Leaders,
+    disk_lead: f32,
     snap: &Snapshot,
     expanded: &HashSet<Key>,
     icons: &mut Icons,
     acts: &mut Vec<Act>,
 ) {
     let t = theme::t(ui);
+    // On the selected row every text, glyph and number is `seltext` over the `sel` fill.
+    let fg = |c: egui::Color32| if sel { t.seltext } else { c };
     match c {
         ACol::Name => {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -1112,7 +1228,7 @@ fn app_cell(
                 let open = expanded.contains(&a.key);
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::click());
                 let g = if open { Glyph::ChevronDown } else { Glyph::ChevronRight };
-                glyphs::paint(ui.painter(), rect, g, if resp.hovered() { t.text } else { t.weak });
+                glyphs::paint(ui.painter(), rect, g, fg(if resp.hovered() { t.text } else { t.weak }));
                 let resp = resp.on_hover_text(if open {
                     l("Hide the processes", "Скрыть процессы")
                 } else {
@@ -1126,23 +1242,23 @@ fn app_cell(
             }
             ui.add_space(2.0);
             let n = a.tree.len();
-            name_cell(ui, icons, a.path.as_deref(), a.key.0, |ui| {
-                text_with_tail(ui, &a.name, t.text, (n > 1).then(|| format!(" ({n})")), t.weak);
+            name_cell(ui, icons, a.path.as_deref(), a.key.0, fg(t.weak), |ui| {
+                text_with_tail(ui, &a.name, fg(t.text), (n > 1).then(|| format!(" ({n})")), fg(t.weak));
             });
         }
         ACol::Title => {
             let first = a.windows.first().map(|w| w.title.as_str()).unwrap_or("—");
             let more = a.windows.len().saturating_sub(1);
-            text_with_tail(ui, first, t.text, (more > 0).then(|| format!("  +{more}")), t.weak);
-        }
-        ACol::Status => {
-            ui.add(
-                egui::Label::new(RichText::new(a.status.text()).color(a.status.color(t)))
-                    .selectable(false)
-                    .truncate(),
+            text_with_tail(
+                ui,
+                first,
+                fg(t.text),
+                (more > 0).then(|| format!("  +{more}")),
+                fg(t.weak),
             );
         }
-        _ => numbers(ui, c, a.cpu, a.gpu, a.mem, a.disk, lead, snap.mem_total, sel),
+        ACol::Status => status_label(ui, a.status, sel),
+        _ => numbers(ui, c, a.cpu, a.gpu, a.mem, a.disk, disk_lead, snap.mem_total, sel),
     }
 }
 
@@ -1153,17 +1269,19 @@ fn proc_cell(
     p: &Proc,
     depth: u16,
     sel: bool,
-    lead: &Leaders,
+    disk_lead: f32,
     mem_total: u64,
     icons: &mut Icons,
 ) {
     let t = theme::t(ui);
+    let fg = |c: egui::Color32| if sel { t.seltext } else { c };
     match c {
         ACol::Name => {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(depth as f32 * size::TREE_STEP - 2.0 + 16.0 + 2.0);
-            name_cell(ui, icons, p.info.path.as_deref(), p.raw.pid, |ui| {
-                text_with_tail(ui, display_name(p), t.text, None, t.weak);
+            let color = fg(if p.raw.suspended { t.amber } else { t.text });
+            name_cell(ui, icons, p.info.path.as_deref(), p.raw.pid, fg(t.weak), |ui| {
+                text_with_tail(ui, display_name(p), color, None, color);
             });
         }
         ACol::Title => {}
@@ -1173,24 +1291,37 @@ fn proc_cell(
             } else {
                 Status::Running
             };
-            ui.add(
-                egui::Label::new(RichText::new(s.text()).color(s.color(t)))
-                    .selectable(false)
-                    .truncate(),
-            );
+            status_label(ui, s, sel);
         }
-        _ => numbers(ui, c, p.cpu, p.gpu, p.raw.private_ws, p.io_rate, lead, mem_total, sel),
+        _ => numbers(
+            ui,
+            c,
+            p.cpu,
+            p.gpu,
+            p.raw.private_ws,
+            p.io_rate,
+            disk_lead,
+            mem_total,
+            sel,
+        ),
     }
 }
 
 fn app_menu(ui: &mut egui::Ui, a: &App, acts: &mut Vec<Act>) {
     ui.label(RichText::new(format!("{} · PID {}", a.name, a.key.0)).weak());
     ui.separator();
-    if ui.button(l("Switch to", "Переключиться")).clicked() {
+    let has = !a.targets().is_empty();
+    if ui
+        .add_enabled(has, egui::Button::new(l("Switch to", "Переключиться")))
+        .clicked()
+    {
         acts.push(Act::SwitchTo(a.key, None));
         ui.close();
     }
-    if ui.button(l("End task", "Снять задачу")).clicked() {
+    if ui
+        .add_enabled(has, egui::Button::new(l("End task", "Снять задачу")))
+        .clicked()
+    {
         acts.push(Act::EndTask(a.key));
         ui.close();
     }
@@ -1205,195 +1336,399 @@ fn app_menu(ui: &mut egui::Ui, a: &App, acts: &mut Vec<Act>) {
     }
 }
 
-// ───────────────────────────── Подробности ─────────────────────────────
+// ───────────────────────────── Details ─────────────────────────────
 
-fn details(ui: &mut egui::Ui, snap: &Snapshot, a: &App, icons: &mut Icons, acts: &mut Vec<Act>) {
+/// Details panel header as in Processes: 24 px icon, name in semibold 13.5,
+/// subtitle in small monospace.
+pub(crate) fn details_header(
+    ui: &mut egui::Ui,
+    icons: &mut Icons,
+    path: Option<&str>,
+    name: &str,
+    sub: impl Into<egui::WidgetText>,
+) {
     let t = theme::t(ui);
-    // Заголовок: иконка 32 px, имя полужирным, PID и состояние.
-    ui.add_space(12.0);
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.spacing_mut().item_spacing.x = 10.0;
-        icons.show_sized(ui, a.path.as_deref(), icons_ui::LARGE);
+        ui.add_space(10.0);
+        ui.spacing_mut().item_spacing.x = 9.0;
+        icons.show_sized(ui, path, icons_ui::LARGE);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add(egui::Label::new(RichText::new(&a.name).font(theme::semibold(15.0)).color(t.text)).truncate());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.label(
-                    RichText::new(format!("{} · PID {} · ", a.exe, a.key.0))
-                        .size(12.0)
-                        .color(t.weak),
-                );
-                ui.label(RichText::new(a.status.text()).size(12.0).color(a.status.color(t)));
-            });
+            ui.add(egui::Label::new(RichText::new(name).font(theme::semibold(13.5)).color(t.text)).truncate());
+            ui.add(egui::Label::new(sub).truncate());
         });
     });
-    ui.add_space(10.0);
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(12, 0))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                if widgets::tool_button(ui, None, Some(l("Switch to", "Переключиться")), false, false)
-                    .on_hover_text(l(
-                        "Bring the window to the front (Enter, double-click)",
-                        "Вывести окно на передний план (Enter, двойной щелчок)",
-                    ))
-                    .clicked()
-                {
-                    acts.push(Act::SwitchTo(a.key, None));
-                }
-                if widgets::tool_button(ui, None, Some(l("End task", "Снять задачу")), false, false)
-                    .on_hover_text(l(
-                        "Ask the program to close its windows; it may offer to save your work (Del)",
-                        "Попросить программу закрыть окна; она может предложить сохранить данные (Del)",
-                    ))
-                    .clicked()
-                {
-                    acts.push(Act::EndTask(a.key));
-                }
-                if widgets::tool_button(ui, None, Some(l("End process tree", "Завершить дерево")), false, false)
-                    .on_hover_text(l(
-                        "End the app and its child processes immediately (asks first)",
-                        "Сразу завершить приложение и его дочерние процессы (с подтверждением)",
-                    ))
-                    .clicked()
-                {
-                    acts.push(Act::KillTree(a.key));
-                }
-                if widgets::tool_button(ui, None, Some(l("Go to process", "К процессу")), false, false)
-                    .on_hover_text(l("Open in the Processes section", "Открыть в разделе «Процессы»"))
-                    .clicked()
-                {
-                    acts.push(Act::GoTo(a.key.0));
-                }
-            });
-        });
     ui.add_space(8.0);
-    let r = ui.available_rect_before_wrap();
-    ui.painter()
-        .hline(r.x_range(), r.top() - 0.5, egui::Stroke::new(1.0, t.line));
+}
+
+/// Small dimmed caption above a box or a table (as the key of `widgets::field`).
+pub(crate) fn caption(ui: &mut egui::Ui, text: &str) {
+    let t = theme::t(ui);
+    ui.label(RichText::new(text).size(size::SMALL).color(t.weak));
+    ui.add_space(-4.0);
+}
+
+/// One row of a bordered list (same frame as the property table): full width, 22 px,
+/// hover fill, `line` borders on the sides and a `sep` line at the bottom. Open the list
+/// with [`widgets::kv_top`] and close it with [`widgets::kv_bottom`].
+fn list_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let t = theme::t(ui);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::ROW), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 0.0, t.hover);
+    }
+    p.vline(rect.left() + 0.5, rect.y_range(), egui::Stroke::new(1.0, t.line));
+    p.vline(rect.right() - 0.5, rect.y_range(), egui::Stroke::new(1.0, t.line));
+    p.hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, t.sep));
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(7.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            add(ui)
+        },
+    );
+    resp
+}
+
+fn details(ui: &mut egui::Ui, tab: &mut Tab, snap: &Snapshot, a: &App, icons: &mut Icons, acts: &mut Vec<Act>) {
+    let t = theme::t(ui);
+    let font = theme::mono(size::SMALL);
+    let mut sub = LayoutJob::default();
+    let fmt_weak = egui::TextFormat {
+        font_id: font.clone(),
+        color: t.weak,
+        ..Default::default()
+    };
+    sub.append(&format!("{} · PID {} · ", a.exe, a.key.0), 0.0, fmt_weak.clone());
+    sub.append(
+        a.status.text(),
+        0.0,
+        egui::TextFormat {
+            color: a.status.color(t),
+            ..fmt_weak
+        },
+    );
+    details_header(ui, icons, a.path.as_deref(), &a.name, sub);
+    let procs_tab = lf!("Processes ({})", "Процессы ({})", a.tree.len());
+    widgets::tabs(
+        ui,
+        tab,
+        &[
+            (Tab::General, l("General", "Общее")),
+            (Tab::Processes, procs_tab.as_str()),
+        ],
+    );
 
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
-            let small = |s: String| RichText::new(s).size(12.0).color(t.weak);
-
-            ui.label(small(lf!("Windows ({})", "Окна ({})", a.windows.len())));
-            ui.add_space(-6.0);
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                widgets::kv_top(ui);
-                for (i, w) in a.windows.iter().enumerate() {
-                    window_row(ui, w, || acts.push(Act::SwitchTo(a.key, Some(i))));
-                }
-            });
-
-            ui.label(small(l("Whole process tree", "Всё дерево процессов").into()));
-            ui.add_space(-6.0);
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                widgets::kv_top(ui);
-                widgets::kv_row(ui, l("Processes", "Процессов"), a.tree.len().to_string());
-                widgets::kv_row(ui, l("CPU", "ЦП"), fmt::pct(a.cpu));
-                widgets::kv_row(ui, l("GPU", "ГП"), fmt::pct(a.gpu));
-                widgets::kv_row(ui, l("Memory", "Память"), fmt::bytes(a.mem));
-                widgets::kv_row(ui, l("Disk", "Диск"), fmt::rate(a.disk));
-                widgets::kv_row(ui, l("Threads", "Потоков"), fmt::num(a.threads));
-            });
-
-            ui.label(small(l("Processes", "Процессы").into()));
-            ui.add_space(-6.0);
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for &(i, d) in &a.tree {
-                    let p = &snap.procs[i];
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(24.0);
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.add_space(d as f32 * size::TREE_STEP);
-                        icons.show(ui, p.info.path.as_deref());
-                        let r = ui
-                            .add(
-                                egui::Label::new(RichText::new(display_name(p)).color(t.accent))
-                                    .truncate()
-                                    .sense(Sense::click()),
-                            )
-                            .on_hover_text(l("Open in the Processes section", "Открыть в разделе «Процессы»"));
-                        if r.clicked() {
-                            acts.push(Act::GoTo(p.raw.pid));
-                        }
-                        ui.label(RichText::new(p.raw.pid.to_string()).size(12.0).color(t.weak));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(fmt::bytes(p.raw.private_ws)).size(12.0).color(t.weak));
-                        });
-                    });
-                }
-            });
-
-            if let Some(path) = &a.path {
-                widgets::field(ui, l("Path", "Путь"), path.as_str());
+        egui::Frame::new().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            match *tab {
+                Tab::General => general(ui, a, acts),
+                Tab::Processes => processes(ui, snap, a, icons, acts),
             }
         });
     });
 }
 
-/// Строка окна: заголовок (щелчок — переключиться на это окно) и его состояние.
-fn window_row(ui: &mut egui::Ui, w: &AppWindow, mut on_click: impl FnMut()) {
+fn general(ui: &mut egui::Ui, a: &App, acts: &mut Vec<Act>) {
     let t = theme::t(ui);
-    let left = ui.cursor().left();
-    let full = ui.available_width();
-    let r = ui
-        .horizontal(|ui| {
-            ui.set_min_height(26.0);
-            ui.spacing_mut().item_spacing.x = 8.0;
+    let targets = a.targets();
+    let no_window = l(
+        "The app has no window to show: it works in the notification area or in the background",
+        "У приложения нет окна, которое можно показать: оно работает в области уведомлений или в фоне",
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let has = !targets.is_empty();
+        let r = ui
+            .add_enabled_ui(has, |ui| {
+                widgets::tool_button(ui, None, Some(l("Switch to", "Переключиться")), false, false)
+            })
+            .inner
+            .on_hover_text(if a.windows.is_empty() {
+                l("Show the app's hidden window (Enter)", "Показать скрытое окно приложения (Enter)")
+            } else {
+                l(
+                    "Bring the window to the front (Enter, double-click)",
+                    "Вывести окно на передний план (Enter, двойной щелчок)",
+                )
+            })
+            .on_disabled_hover_text(no_window);
+        if r.clicked() {
+            acts.push(Act::SwitchTo(a.key, None));
+        }
+        let r = ui
+            .add_enabled_ui(has, |ui| {
+                widgets::tool_button(ui, None, Some(l("End task", "Снять задачу")), false, false)
+            })
+            .inner
+            .on_hover_text(if a.windows.is_empty() {
+                l(
+                    "Ask the program to close its windows (Del). A program in the notification area may only hide them: use “End process tree” then",
+                    "Попросить программу закрыть окна (Del). Программа в области уведомлений может их просто скрыть: тогда выберите «Завершить дерево»",
+                )
+            } else {
+                l(
+                    "Ask the program to close its windows; it may offer to save your work (Del)",
+                    "Попросить программу закрыть окна; она может предложить сохранить данные (Del)",
+                )
+            })
+            .on_disabled_hover_text(no_window);
+        if r.clicked() {
+            acts.push(Act::EndTask(a.key));
+        }
+        if widgets::tool_button(ui, None, Some(l("End process tree", "Завершить дерево")), false, false)
+            .on_hover_text(l(
+                "End the app and its child processes immediately (asks first)",
+                "Сразу завершить приложение и его дочерние процессы (с подтверждением)",
+            ))
+            .clicked()
+        {
+            acts.push(Act::KillTree(a.key));
+        }
+        if widgets::tool_button(ui, None, Some(l("Go to process", "К процессу")), false, false)
+            .on_hover_text(l("Open in the Processes section", "Открыть в разделе «Процессы»"))
+            .clicked()
+        {
+            acts.push(Act::GoTo(a.key.0));
+        }
+    });
+
+    caption(ui, &lf!("Windows ({})", "Окна ({})", targets.len()));
+    if targets.is_empty() {
+        ui.add(egui::Label::new(RichText::new(no_window).color(t.weak)).wrap());
+    }
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if !targets.is_empty() {
+            widgets::kv_top(ui);
+        }
+        for (i, w) in targets.iter().enumerate() {
             let state = if w.hung {
                 Some((l("Not responding", "Не отвечает"), t.red))
+            } else if a.windows.is_empty() {
+                Some((l("Hidden", "Скрыто"), t.weak))
             } else if w.minimized {
                 Some((l("Minimized", "Свёрнуто"), t.weak))
             } else {
                 None
             };
-            let state_w = state.map_or(0.0, |(s, _)| {
-                ui.painter()
-                    .layout_no_wrap(s.to_string(), egui::FontId::proportional(12.0), t.weak)
-                    .size()
-                    .x
-                    + 8.0
-            });
-            let title_w = (ui.available_width() - state_w).max(40.0);
-            ui.allocate_ui_with_layout(egui::vec2(title_w, 26.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.set_max_width(title_w);
-                let r = ui
-                    .add(
-                        egui::Label::new(RichText::new(&w.title).color(t.text))
-                            .truncate()
-                            .sense(Sense::click()),
-                    )
-                    .on_hover_text(l("Switch to this window", "Переключиться на это окно"));
-                if r.clicked() {
-                    on_click();
+            let r = list_row(ui, |ui| {
+                let state_w = state.map_or(0.0, |(s, _)| {
+                    ui.painter()
+                        .layout_no_wrap(s.to_string(), egui::FontId::proportional(size::SMALL), t.weak)
+                        .size()
+                        .x
+                        + 8.0
+                });
+                let title_w = (ui.available_width() - state_w).max(40.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(title_w, size::ROW),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_max_width(title_w);
+                        ui.add(
+                            egui::Label::new(RichText::new(&w.title).color(t.text))
+                                .selectable(false)
+                                .truncate(),
+                        );
+                    },
+                );
+                if let Some((s, c)) = state {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(s).size(size::SMALL).color(c)).selectable(false));
+                    });
                 }
             });
-            if let Some((s, c)) = state {
-                ui.label(RichText::new(s).size(12.0).color(c));
+            if r.on_hover_text(l("Switch to this window", "Переключиться на это окно"))
+                .clicked()
+            {
+                acts.push(Act::SwitchTo(a.key, Some(i)));
             }
-        })
-        .response;
-    ui.painter()
-        .hline(left..=left + full, r.rect.bottom() + 0.5, egui::Stroke::new(1.0, t.sep));
+        }
+        if !targets.is_empty() {
+            widgets::kv_bottom(ui);
+        }
+    });
+
+    caption(ui, l("Whole process tree", "Всё дерево процессов"));
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        widgets::kv_top(ui);
+        widgets::kv_row(ui, l("Processes", "Процессов"), a.tree.len().to_string());
+        widgets::kv_row(ui, l("CPU", "ЦП"), fmt::pct(a.cpu));
+        widgets::kv_row(ui, l("GPU", "ГП"), fmt::pct(a.gpu));
+        widgets::kv_row(ui, l("Memory", "Память"), fmt::bytes(a.mem));
+        widgets::kv_row(ui, l("Disk", "Диск"), fmt::rate(a.disk));
+        widgets::kv_row(ui, l("Threads", "Потоков"), fmt::num(a.threads));
+        widgets::kv_bottom(ui);
+    });
+
+    if let Some(path) = &a.path {
+        widgets::mono_box(ui, l("Path", "Путь"), path);
+    }
+}
+
+/// The app's process tree; a click opens the process in the Processes section.
+fn processes(ui: &mut egui::Ui, snap: &Snapshot, a: &App, icons: &mut Icons, acts: &mut Vec<Act>) {
+    let t = theme::t(ui);
+    caption(
+        ui,
+        l(
+            "Click a process to open it in the Processes section",
+            "Щелчок по процессу открывает его в разделе «Процессы»",
+        ),
+    );
+    let font = theme::mono(size::SMALL);
+    // Fixed slots, so PIDs and memory line up in columns: 6 and 9 monospace characters.
+    let ch = ui.painter().layout_no_wrap("0".into(), font.clone(), t.weak).size().x;
+    let (pid_w, mem_w) = (6.0 * ch, 9.0 * ch);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        widgets::kv_top(ui);
+        for &(i, d) in &a.tree {
+            let p = &snap.procs[i];
+            let r = list_row(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(d as f32 * size::TREE_STEP);
+                icons.show(ui, p.info.path.as_deref());
+                ui.add_space(6.0);
+                let right = ui.max_rect().right();
+                let cy = ui.max_rect().center().y;
+                let painter = ui.painter();
+                painter.text(
+                    egui::pos2(right, cy),
+                    egui::Align2::RIGHT_CENTER,
+                    fmt::bytes(p.raw.private_ws),
+                    font.clone(),
+                    t.weak,
+                );
+                painter.text(
+                    egui::pos2(right - mem_w - 10.0, cy),
+                    egui::Align2::RIGHT_CENTER,
+                    p.raw.pid.to_string(),
+                    font.clone(),
+                    t.weak,
+                );
+                let name_w = (ui.available_width() - mem_w - pid_w - 18.0).max(20.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(name_w, size::ROW),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_max_width(name_w);
+                        ui.add(
+                            egui::Label::new(RichText::new(display_name(p)).color(t.accent))
+                                .selectable(false)
+                                .truncate(),
+                        );
+                    },
+                );
+            });
+            if r.clicked() {
+                acts.push(Act::GoTo(p.raw.pid));
+            }
+        }
+        widgets::kv_bottom(ui);
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use radon_core::collector::Collector;
+    use radon_core::ntproc::RawProc;
+    use radon_core::procinfo::StaticInfo;
 
-    /// Свой `cmd /c start /min /wait notepad` (окна свёрнуты и без перехвата фокуса):
-    /// блокнот — отдельное приложение, а не часть дерева cmd; затем «Завершить дерево» для cmd
-    /// и «Снять задачу» для блокнота (с `RADON_TEST_SWITCH=1` ещё и «Переключиться»). Открывает
-    /// окна на рабочем столе, поэтому только вручную: `cargo test -p radon-app -- --ignored --nocapture`.
+    fn proc(pid: u32, ppid: u32, name: &str, path: &str, user: &str, session: u32) -> Proc {
+        Proc {
+            raw: RawProc {
+                pid,
+                ppid,
+                name: name.into(),
+                create_time: pid as i64,
+                cpu_time: 0,
+                private_ws: 1 << 20,
+                ws: 0,
+                peak_ws: 0,
+                private_bytes: 0,
+                page_faults: 0,
+                threads: 1,
+                handles: 1,
+                session,
+                base_priority: 8,
+                read_ops: 0,
+                write_ops: 0,
+                other_ops: 0,
+                read_bytes: 0,
+                write_bytes: 0,
+                other_bytes: 0,
+                suspended: false,
+            },
+            cpu: 0.0,
+            io_rate: 0,
+            gpu: 0.0,
+            net: None,
+            info: Arc::new(StaticInfo {
+                path: Some(path.into()),
+                user_full: Some(user.into()),
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// Background apps: the user's own windowed processes outside the Windows folder;
+    /// helpers stay in their parent's tree; system, other users' and windowless ones are left out.
+    #[test]
+    fn background_apps() {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        let me = r"PC\me";
+        let procs = vec![
+            proc(10, 1, "explorer.exe", &format!(r"{windir}\explorer.exe"), me, 1),
+            proc(20, 10, "Discord.exe", r"C:\Users\me\Discord\Discord.exe", me, 1),
+            proc(21, 20, "Discord.exe", r"C:\Users\me\Discord\Discord.exe", me, 1),
+            proc(30, 10, "steam.exe", r"C:\Steam\steam.exe", me, 1),
+            proc(31, 30, "steamwebhelper.exe", r"C:\Steam\steamwebhelper.exe", me, 1),
+            proc(
+                40,
+                10,
+                "RuntimeBroker.exe",
+                &format!(r"{windir}\System32\RuntimeBroker.exe"),
+                me,
+                1,
+            ),
+            proc(50, 10, "tool.exe", r"C:\Tools\tool.exe", me, 1),
+            proc(60, 2, "other.exe", r"C:\Other\other.exe", r"PC\other", 1),
+            proc(70, 2, "svc.exe", r"C:\Svc\svc.exe", me, 0),
+        ];
+        let index = procs.iter().enumerate().map(|(i, p)| (p.raw.pid, i)).collect();
+        let snap = Snapshot {
+            seq: 1,
+            procs,
+            index,
+            ..Default::default()
+        };
+        let list = AppList {
+            any_window: vec![10, 20, 21, 30, 31, 40, 60, 70],
+            shell_pid: 10,
+            ..Default::default()
+        };
+        let visible = HashSet::from([10]);
+        assert_eq!(background_roots(&snap, &list, &visible), vec![20, 30]);
+        let apps = build_apps(&snap, &list);
+        let steam = apps.iter().find(|a| a.key.0 == 30).unwrap();
+        assert_eq!(steam.tree.len(), 2);
+        assert!(steam.status == Status::Background);
+    }
+
+    /// Our own `cmd /c start /min /wait notepad` (windows minimized, focus not stolen):
+    /// Notepad is a separate app, not part of the cmd tree; then "End process tree" for cmd
+    /// and "End task" for Notepad (plus "Switch to" with `RADON_TEST_SWITCH=1`). Opens
+    /// windows on the desktop, so it is manual only: `cargo test -p radon-app -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn own_cmd_and_notepad() {
@@ -1430,16 +1765,16 @@ mod tests {
             }
         }
         let (kill, note_windows, note_pid) = found.expect("cmd and notepad apps not found");
-        // «Переключиться» разворачивает блокнот поверх рабочего стола, поэтому только по явной просьбе.
+        // "Switch to" brings Notepad up over the desktop, so only when explicitly asked.
         if std::env::var_os("RADON_TEST_SWITCH").is_some() {
             println!("switch to notepad: {:?}", apps::switch_to(&note_windows[0]));
         }
-        // «Завершить дерево» cmd: дочерние первыми.
+        // "End process tree" for cmd: children first.
         for k in &kill {
             actions::kill(k.0).expect("kill");
         }
         let _ = cmd.wait();
-        // «Снять задачу» блокнота: вежливое закрытие.
+        // "End task" for Notepad: a polite close.
         apps::close(&note_windows[0]).expect("WM_CLOSE");
         let mut gone = false;
         for _ in 0..30 {

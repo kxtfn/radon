@@ -1,12 +1,12 @@
-//! Автозагрузка: ключи Run/RunOnce, папки «Автозагрузка», задачи Планировщика
-//! с триггерами «При входе» и «При запуске», автоматические службы не от Microsoft.
+//! Startup: Run/RunOnce keys, Startup folders, Task Scheduler tasks with
+//! "At log on" and "At startup" triggers, and automatic non-Microsoft services.
 //!
-//! Состояние «Вкл/Выкл» хранится там же, где его хранит стандартный диспетчер задач:
-//! `...\Explorer\StartupApproved\Run|Run32|StartupFolder`. Записи `Run` чужих программ
-//! не удаляются никогда — только отключаются.
+//! The on/off state is stored where the built-in Task Manager stores it:
+//! `...\Explorer\StartupApproved\Run|Run32|StartupFolder`. Other programs' `Run` entries
+//! are never deleted, only disabled.
 //!
-//! Перечисление и все изменения задач идут через COM, поэтому вызываются из фонового
-//! потока: [`scan`] и [`with_com`] сами инициализируют COM (MTA) на своём потоке.
+//! Enumeration and all task changes go through COM, so they are called from a background
+//! thread: [`scan`] and [`with_com`] initialize COM (MTA) on their own thread.
 
 use std::collections::HashMap;
 
@@ -52,23 +52,23 @@ pub const RUN_WOW: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersio
 pub const RUN_ONCE_WOW: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
-// ───────────────────────────── Модель ─────────────────────────────
+// ───────────────────────────── Model ─────────────────────────────
 
-/// Откуда запускается элемент.
+/// Where an item starts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    /// Значение в `...\Run` или `...\RunOnce`. `machine` — HKLM, `wow` — ветка WOW6432Node.
+    /// A value in `...\Run` or `...\RunOnce`. `machine` is HKLM, `wow` is the WOW6432Node branch.
     Run { machine: bool, once: bool, wow: bool },
-    /// Файл в папке «Автозагрузка». `common` — общая папка для всех пользователей.
+    /// A file in a Startup folder. `common` is the all-users folder.
     Folder { common: bool },
-    /// Задача Планировщика с триггером «При входе» или «При запуске».
+    /// A Task Scheduler task with an "At log on" or "At startup" trigger.
     Task,
-    /// Служба с типом запуска «Автоматически».
+    /// A service with the "Automatic" start type.
     Service,
 }
 
 impl Kind {
-    /// Для изменения нужны права администратора.
+    /// Changing it needs administrator rights.
     pub fn needs_admin(self) -> bool {
         match self {
             Kind::Run { machine, .. } => machine,
@@ -77,7 +77,7 @@ impl Kind {
         }
     }
 
-    /// Можно ли включать и выключать (как в стандартном диспетчере задач).
+    /// Whether it can be enabled and disabled (as in the built-in Task Manager).
     pub fn toggleable(self) -> bool {
         match self {
             Kind::Run { once, .. } => !once,
@@ -86,7 +86,7 @@ impl Kind {
         }
     }
 
-    /// Ветка реестра и подраздел StartupApproved, где хранится состояние.
+    /// Registry hive and StartupApproved subkey that hold the state.
     fn approved(self) -> Option<(HKEY, &'static str)> {
         let hive = |m: bool| if m { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
         match self {
@@ -99,7 +99,7 @@ impl Kind {
         }
     }
 
-    /// Раздел реестра для Run/RunOnce (без улья).
+    /// Registry key for Run/RunOnce (without the hive).
     pub fn run_key(self) -> Option<&'static str> {
         match self {
             Kind::Run {
@@ -121,12 +121,12 @@ impl Kind {
     }
 }
 
-/// Триггеры задачи, которые относятся к автозагрузке.
+/// Task triggers that matter for startup.
 #[derive(Clone, Debug, Default)]
 pub struct TaskInfo {
     pub logon: bool,
     pub boot: bool,
-    /// Задержка в секундах (из ISO 8601 вида PT30S)
+    /// Delay in seconds (from an ISO 8601 value like PT30S)
     pub delay: Option<u64>,
     pub highest: bool,
     pub author: Option<String>,
@@ -135,34 +135,34 @@ pub struct TaskInfo {
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub kind: Kind,
-    /// Имя значения реестра, имя файла ярлыка, путь задачи (`\Папка\Имя`) или имя службы
+    /// Registry value name, shortcut file name, task path (`\Folder\Name`) or service name
     pub id: String,
-    /// Отображаемое имя
+    /// Display name
     pub name: String,
-    /// Полный путь источника: ключ реестра, папка, папка задачи, ключ службы
+    /// Full source path: registry key, folder, task folder or service key
     pub location: String,
-    /// Команда так, как она записана в источнике (для ярлыка — цель и параметры)
+    /// The command as written in the source (for a shortcut: target and arguments)
     pub command: String,
-    /// Исполняемый файл (если удалось найти)
+    /// The executable (if found)
     pub path: Option<String>,
-    /// Полный путь ярлыка (для папки «Автозагрузка»)
+    /// Full path of the shortcut (for Startup folders)
     pub shortcut: Option<String>,
     pub enabled: bool,
-    /// Когда отключён (FILETIME из StartupApproved)
+    /// When it was disabled (FILETIME from StartupApproved)
     pub disabled_at: Option<i64>,
     pub publisher: Option<String>,
-    /// FileDescription из VERSIONINFO
+    /// FileDescription from VERSIONINFO
     pub description: Option<String>,
     pub version: Option<String>,
     pub signature: Option<SigInfo>,
-    /// Описание задачи или службы
+    /// Task or service description
     pub note: Option<String>,
-    /// От чьего имени запускается (задачи, службы)
+    /// Account it runs as (tasks, services)
     pub user: Option<String>,
     pub task: Option<TaskInfo>,
-    /// Компонент Windows (задачи в `\Microsoft\`)
+    /// Part of Windows (tasks under `\Microsoft\`)
     pub windows: bool,
-    /// Процессы с этим exe, запущенные сейчас
+    /// Running processes of this exe
     pub pids: Vec<u32>,
 }
 
@@ -190,7 +190,7 @@ impl Entry {
         }
     }
 
-    /// Ключ реестра, который стоит открыть в редакторе реестра (Run и StartupApproved).
+    /// Registry key worth opening in Registry Editor (Run and StartupApproved).
     pub fn registry_key(&self) -> Option<String> {
         match self.kind {
             Kind::Run { machine, .. } => self.kind.run_key().map(|k| format!("{}\\{k}", hive_name(machine))),
@@ -202,7 +202,7 @@ impl Entry {
         }
     }
 
-    /// Ключ StartupApproved с состоянием этого элемента.
+    /// The StartupApproved key that holds this item's state.
     pub fn approved_key(&self) -> Option<String> {
         let (hive, sub) = self.kind.approved()?;
         let machine = hive == HKEY_LOCAL_MACHINE;
@@ -221,18 +221,18 @@ pub fn hive_name(machine: bool) -> &'static str {
 #[derive(Default)]
 pub struct Scan {
     pub entries: Vec<Entry>,
-    /// Что не удалось прочитать (по-английски, для журнала и подсказки)
+    /// What could not be read (in English, for the log and the tooltip)
     pub errors: Vec<String>,
 }
 
 // ───────────────────────── StartupApproved ─────────────────────────
 
-/// Первый байт чётный — включено, нечётный — выключено. Нет значения — включено.
+/// Even first byte means enabled, odd means disabled. No value means enabled.
 pub fn approved_enabled(data: &[u8]) -> bool {
     data.first().is_none_or(|b| b % 2 == 0)
 }
 
-/// Время отключения из значения StartupApproved (байты 4..12, FILETIME).
+/// Time of disabling from a StartupApproved value (bytes 4..12, FILETIME).
 pub fn approved_time(data: &[u8]) -> Option<i64> {
     if approved_enabled(data) || data.len() < 12 {
         return None;
@@ -241,8 +241,8 @@ pub fn approved_time(data: &[u8]) -> Option<i64> {
     (ft > 0).then_some(ft)
 }
 
-/// Значение StartupApproved, как его пишет стандартный диспетчер задач:
-/// включено — `02 00 … 00`, выключено — `03 00 00 00` и текущее время (FILETIME).
+/// A StartupApproved value as the built-in Task Manager writes it:
+/// enabled is `02 00 … 00`, disabled is `03 00 00 00` plus the current time (FILETIME).
 pub fn approved_bytes(enabled: bool, now: i64) -> [u8; 12] {
     let mut b = [0u8; 12];
     if enabled {
@@ -254,7 +254,7 @@ pub fn approved_bytes(enabled: bool, now: i64) -> [u8; 12] {
     b
 }
 
-// ───────────────────────────── Реестр ─────────────────────────────
+// ───────────────────────────── Registry ─────────────────────────────
 
 struct Key(HKEY);
 
@@ -296,7 +296,7 @@ fn create_key(root: HKEY, path: &str) -> Result<Key, String> {
     }
 }
 
-/// Все значения раздела: (имя, тип, данные).
+/// All values of a key: (name, type, data).
 fn values(key: &Key) -> Vec<(String, REG_VALUE_TYPE, Vec<u8>)> {
     let mut out = Vec::new();
     let (mut count, mut max_name, mut max_data) = (0u32, 0u32, 0u32);
@@ -411,7 +411,7 @@ fn read_string(root: HKEY, path: &str, name: &str) -> Option<String> {
     }
 }
 
-/// Состояния из StartupApproved: (HKLM?, подраздел) → имя → данные.
+/// States from StartupApproved: (HKLM?, subkey) → name → data.
 type Approved = HashMap<(bool, &'static str), HashMap<String, Vec<u8>>>;
 
 fn read_approved() -> Approved {
@@ -442,7 +442,7 @@ fn apply_approved(e: &mut Entry, approved: &Approved) {
     }
 }
 
-/// Включить или выключить элемент Run или папки «Автозагрузка» (запись в StartupApproved).
+/// Enables or disables a Run or Startup folder item (writes to StartupApproved).
 fn set_approved(kind: Kind, id: &str, enabled: bool) -> ActionResult {
     let (root, sub) = kind.approved().ok_or("This entry cannot be switched off")?;
     let key = create_key(root, &format!("{APPROVED}\\{sub}"))?;
@@ -454,7 +454,7 @@ fn set_approved(kind: Kind, id: &str, enabled: bool) -> ActionResult {
     )
 }
 
-// ─────────────────────────── Команды и пути ───────────────────────────
+// ─────────────────────────── Commands and paths ───────────────────────────
 
 pub fn expand_env(s: &str) -> String {
     if !s.contains('%') {
@@ -472,7 +472,7 @@ pub fn expand_env(s: &str) -> String {
     }
 }
 
-/// Файл по имени без папки: как его найдёт Windows (папка System32, Windows, PATH).
+/// A file given by bare name, found the way Windows finds it (System32, Windows, PATH).
 fn search_path(name: &str) -> Option<String> {
     let n = wide(name);
     let mut buf = vec![0u16; 1024];
@@ -492,9 +492,9 @@ fn is_file(p: &str) -> bool {
     std::path::Path::new(p).is_file()
 }
 
-/// Разделяет командную строку на программу и параметры, как это делает CreateProcess:
-/// путь в кавычках — до закрывающей кавычки; без кавычек — самый короткий существующий
-/// префикс до пробела (с `.exe` или без), иначе первое слово.
+/// Splits a command line into program and arguments the way CreateProcess does:
+/// a quoted path runs to the closing quote; an unquoted one is the shortest existing
+/// prefix ending before a space (with or without `.exe`), otherwise the first word.
 pub fn split_command(cmd: &str) -> (String, String) {
     let cmd = cmd.trim();
     if let Some(rest) = cmd.strip_prefix('"') {
@@ -516,7 +516,7 @@ pub fn split_command(cmd: &str) -> (String, String) {
     }
 }
 
-/// Полный путь к файлу программы из командной строки.
+/// Full path of the program file from a command line.
 pub fn resolve_program(program: &str) -> Option<String> {
     let p = expand_env(program.trim().trim_matches('"'));
     if p.is_empty() {
@@ -530,18 +530,18 @@ pub fn resolve_program(program: &str) -> Option<String> {
         if is_file(&exe) {
             return Some(exe);
         }
-        // Путь из 32-битной программы: System32 → SysWOW64 для неё, а для нас файл в Sysnative не нужен.
+        // A path from a 32-bit program: System32 maps to SysWOW64 for it; we do not look in Sysnative.
         return None;
     }
     search_path(&p)
 }
 
-/// Берёт строку в кавычки, если в ней есть пробелы или её надо отделить от параметров.
+/// Quotes the string if it has spaces or must be kept apart from the arguments.
 pub fn quote(s: &str) -> String {
     format!("\"{}\"", s.trim_matches('"'))
 }
 
-/// Как Windows запустит файл: программа, параметры и итоговая строка команды.
+/// How Windows will start a file: program, arguments and the final command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
     pub program: String,
@@ -549,8 +549,8 @@ pub struct Launch {
     pub command: String,
 }
 
-/// Итоговая команда для файла `file` с параметрами `args`.
-/// `.ps1` запускается через PowerShell, остальное — напрямую, путь всегда в кавычках.
+/// The final command for `file` with arguments `args`.
+/// `.ps1` runs through PowerShell, everything else directly; the path is always quoted.
 pub fn build_command(file: &str, args: &str) -> Launch {
     let file = file.trim().trim_matches('"');
     let args = args.trim();
@@ -583,15 +583,15 @@ pub fn build_command(file: &str, args: &str) -> Launch {
 
 // ─────────────────────────────── COM ───────────────────────────────
 
-/// COM на время жизни значения.
+/// COM for the lifetime of the value.
 pub struct Com(bool);
 
 impl Com {
-    /// MTA для фоновых потоков.
+    /// MTA for background threads.
     pub fn mta() -> Self {
         Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
     }
-    /// STA для потока интерфейса (диалог выбора файла).
+    /// STA for the UI thread (the file picker).
     pub fn sta() -> Self {
         Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok())
     }
@@ -605,7 +605,7 @@ impl Drop for Com {
     }
 }
 
-/// Выполнить `f` в отдельном потоке с COM (MTA) и дождаться результата.
+/// Runs `f` on a separate thread with COM (MTA) and waits for the result.
 pub fn with_com<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
         .name("radon-startup-com".into())
@@ -618,14 +618,14 @@ pub fn with_com<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T 
         .expect("startup thread panicked")
 }
 
-/// Цель ярлыка: (программа, параметры, рабочая папка). Нужен инициализированный COM.
+/// Shortcut target: (program, arguments, working folder). Needs COM initialized.
 pub fn resolve_shortcut(lnk: &str) -> Option<(String, String, String)> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let pf: IPersistFile = link.cast().ok()?;
         let p = wide(lnk);
         pf.Load(PCWSTR(p.as_ptr()), STGM_READ).ok()?;
-        // Ярлык установщика MSI («рекламируемый»): GetPath возвращает не программу, а иконку.
+        // An MSI installer ("advertised") shortcut: GetPath returns the icon, not the program.
         if let Ok(dl) = link.cast::<IShellLinkDataList>()
             && let Ok(flags) = dl.GetFlags()
             && flags & SLDF_HAS_DARWINID.0 as u32 != 0
@@ -652,7 +652,7 @@ fn known_folder(id: &windows::core::GUID) -> Option<String> {
     }
 }
 
-/// Папка «Автозагрузка»: пользователя или общая.
+/// The Startup folder: the user's or the all-users one.
 pub fn startup_folder(common: bool) -> Option<String> {
     known_folder(if common {
         &FOLDERID_CommonStartup
@@ -680,9 +680,9 @@ fn task_service() -> windows::core::Result<ITaskService> {
     }
 }
 
-// ───────────────────────────── Перечисление ─────────────────────────────
+// ───────────────────────────── Enumeration ─────────────────────────────
 
-/// Перечислить всё. Вызывается в фоновом потоке; COM инициализируется здесь же.
+/// Enumerates everything. Called on a background thread; COM is initialized here.
 pub fn scan() -> Scan {
     let _com = Com::mta();
     let mut scan = Scan::default();
@@ -758,13 +758,13 @@ pub fn scan() -> Scan {
     }
     scan_services(&mut scan.entries);
 
-    // Издатель, описание, версия, подпись — по файлу (с кэшем по пути).
+    // Publisher, description, version and signature come from the file (cached by path).
     for e in &mut scan.entries {
         let Some(p) = e.path.clone() else { continue };
         if e.kind == Kind::Service && e.publisher.is_some() {
-            // уже заполнено при отборе служб
+            // already filled in while selecting services
         } else if let Some(v) = fileinfo::version_info_cached(&p) {
-            // Бывает «TODO: <Company name>» из шаблона проекта — это не издатель.
+            // "TODO: <Company name>" from a project template happens; that is not a publisher.
             e.publisher = v
                 .company
                 .clone()
@@ -787,7 +787,7 @@ pub fn scan() -> Scan {
     scan
 }
 
-/// Значение XML-элемента `<tag>…</tag>` (первое вхождение) с раскрытыми сущностями.
+/// Value of the XML element `<tag>…</tag>` (first occurrence) with entities decoded.
 fn xml_tag(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -811,7 +811,7 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// ISO 8601 «PT1M30S» → секунды.
+/// ISO 8601 "PT1M30S" → seconds.
 pub fn parse_duration(s: &str) -> Option<u64> {
     let t = s.trim().strip_prefix('P')?;
     let (days, time) = match t.split_once('T') {
@@ -1059,7 +1059,7 @@ fn scan_services(out: &mut Vec<Entry>) {
             if company.is_none() && is_microsoft(None, sig.as_ref()) {
                 continue;
             }
-            // Нет файла — всё равно показываем: это может быть след удалённой программы.
+            // No file: show it anyway, it may be left over from an uninstalled program.
             let mut e = Entry::new(
                 Kind::Service,
                 name.clone(),
@@ -1128,7 +1128,7 @@ fn delayed_auto(h: SC_HANDLE) -> bool {
     }
 }
 
-/// Какие из файлов запущены сейчас: имя процесса совпадает, затем сверяем полный путь.
+/// Which files are running now: the process name matches, then the full path is compared.
 fn mark_running(entries: &mut [Entry]) {
     use windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
     let mut want: HashMap<String, Vec<usize>> = HashMap::new();
@@ -1164,7 +1164,7 @@ fn mark_running(entries: &mut [Entry]) {
             let e = &mut entries[i];
             let same = match (&img, &e.path) {
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                // Нет доступа к чужому процессу: совпало имя — считаем, что это он.
+                // No access to another user's process: a matching name counts as a match.
                 (None, _) => true,
                 _ => false,
             };
@@ -1175,9 +1175,9 @@ fn mark_running(entries: &mut [Entry]) {
     }
 }
 
-// ───────────────────────────── Изменения ─────────────────────────────
+// ───────────────────────────── Changes ─────────────────────────────
 
-/// Включить или выключить. Для задач — `IRegisteredTask::Enabled` (нужен COM на этом потоке).
+/// Enables or disables an item. Tasks use `IRegisteredTask::Enabled` (needs COM on this thread).
 pub fn set_enabled(kind: Kind, id: &str, enabled: bool) -> ActionResult {
     match kind {
         Kind::Run { .. } | Kind::Folder { .. } => set_approved(kind, id, enabled),
@@ -1192,7 +1192,7 @@ pub fn set_enabled(kind: Kind, id: &str, enabled: bool) -> ActionResult {
     }
 }
 
-/// Добавить своё значение в Run (HKCU или HKLM).
+/// Adds our own value to Run (HKCU or HKLM).
 pub fn add_run(machine: bool, name: &str, command: &str, overwrite: bool) -> ActionResult {
     let root = if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
     if !overwrite && read_string(root, RUN, name).is_some() {
@@ -1200,22 +1200,22 @@ pub fn add_run(machine: bool, name: &str, command: &str, overwrite: bool) -> Act
     }
     let key = create_key(root, RUN)?;
     set_string(&key, name, command)?;
-    // Новое значение включено; старое «выключено» в StartupApproved не должно к нему прилипнуть.
+    // The new value is enabled; a stale "disabled" state in StartupApproved must not stick to it.
     let _ = delete_value(root, &format!("{APPROVED}\\Run"), name);
     Ok(())
 }
 
-/// Удалить своё значение из Run вместе с его состоянием в StartupApproved.
+/// Deletes our own Run value together with its StartupApproved state.
 pub fn delete_run(machine: bool, name: &str) -> ActionResult {
     let root = if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
     delete_value(root, RUN, name)?;
     delete_value(root, &format!("{APPROVED}\\Run"), name)
 }
 
-/// Параметры своей задачи «При входе».
+/// Settings of our own "At log on" task.
 #[derive(Clone, Debug)]
 pub struct TaskSpec {
-    /// Путь задачи: `\Имя`
+    /// Task path: `\Name`
     pub path: String,
     pub program: String,
     pub args: String,
@@ -1225,7 +1225,7 @@ pub struct TaskSpec {
     pub description: String,
 }
 
-/// Учётная запись текущего пользователя `ДОМЕН\имя`.
+/// The current user's account as `DOMAIN\name`.
 pub fn current_user() -> String {
     let user = std::env::var("USERNAME").unwrap_or_default();
     match std::env::var("USERDOMAIN") {
@@ -1234,7 +1234,7 @@ pub fn current_user() -> String {
     }
 }
 
-/// XML задачи: триггер «При входе» текущего пользователя, задержка, уровень прав.
+/// Task XML: "At log on" trigger for the current user, delay and run level.
 pub fn task_xml(spec: &TaskSpec, user: &str) -> String {
     let delay = if spec.delay_secs > 0 {
         format!("<Delay>PT{}S</Delay>", spec.delay_secs)
@@ -1281,7 +1281,7 @@ pub fn task_xml(spec: &TaskSpec, user: &str) -> String {
     )
 }
 
-/// Создать (или обновить свою) задачу. Нужны права администратора и COM на этом потоке.
+/// Creates (or updates our own) task. Needs administrator rights and COM on this thread.
 pub fn add_task(spec: &TaskSpec, overwrite: bool) -> ActionResult {
     let xml = task_xml(spec, &current_user());
     unsafe {
@@ -1310,21 +1310,21 @@ pub fn add_task(spec: &TaskSpec, overwrite: bool) -> ActionResult {
     }
 }
 
-/// Удалить свою задачу. Нужен COM на этом потоке.
+/// Deletes our own task. Needs COM on this thread.
 pub fn delete_task(path: &str) -> ActionResult {
     unsafe {
         let svc = task_service().map_err(|e| err_text(&e))?;
         let root = svc.GetFolder(&BSTR::from("\\")).map_err(|e| err_text(&e))?;
         match root.DeleteTask(&BSTR::from(path), 0) {
             Ok(()) => Ok(()),
-            // Уже удалена — это не ошибка.
+            // Already deleted: not an error.
             Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(()),
             Err(e) => Err(err_text(&e)),
         }
     }
 }
 
-/// Есть ли задача по этому пути. Нужен COM на этом потоке.
+/// Whether a task exists at this path. Needs COM on this thread.
 pub fn task_exists(path: &str) -> bool {
     unsafe {
         task_service()
@@ -1334,7 +1334,7 @@ pub fn task_exists(path: &str) -> bool {
     }
 }
 
-/// Есть ли значение в Run.
+/// Whether the Run value exists.
 pub fn run_exists(machine: bool, name: &str) -> bool {
     let root = if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
     read_string(root, RUN, name).is_some()
@@ -1366,18 +1366,18 @@ fn shell_execute(verb: &str, file: &str, args: &str, dir: Option<&str>) -> Actio
     }
 }
 
-/// Запустить программу один раз сейчас (кнопка «Проверить запуск»).
+/// Starts the program once now (the "Test run" button).
 pub fn run_now(program: &str, args: &str, workdir: Option<&str>, elevated: bool) -> ActionResult {
     shell_execute(if elevated { "runas" } else { "open" }, program, args, workdir)
 }
 
-/// Открыть редактор реестра на ключе `key` (полный путь с `HKEY_…`).
-/// Редактор запоминает последний ключ в `LastKey`; `-m` открывает новое окно,
-/// даже если редактор уже запущен (иначе он просто выйдет на передний план).
+/// Opens Registry Editor at `key` (a full path starting with `HKEY_…`).
+/// The editor remembers the last key in `LastKey`; `-m` opens a new window
+/// even if the editor is already running (otherwise it would just come to the front).
 pub fn open_regedit(key: &str) -> ActionResult {
     const APPLET: &str = r"Software\Microsoft\Windows\CurrentVersion\Applets\Regedit";
-    // Корень дерева называется по-разному в разных языках Windows («Computer», «Компьютер»):
-    // берём его из прежнего значения LastKey, если оно есть.
+    // The tree root name depends on the Windows language ("Computer" in English):
+    // take it from the previous LastKey value if there is one.
     let root = read_string(HKEY_CURRENT_USER, APPLET, "LastKey")
         .and_then(|v| {
             let first = v.split('\\').next()?.to_string();
@@ -1389,17 +1389,17 @@ pub fn open_regedit(key: &str) -> ActionResult {
     shell_execute("open", "regedit.exe", "-m", None)
 }
 
-/// Открыть Планировщик заданий.
+/// Opens Task Scheduler.
 pub fn open_task_scheduler() -> ActionResult {
     shell_execute("open", "taskschd.msc", "", None)
 }
 
-/// Открыть папку в Проводнике.
+/// Opens a folder in Explorer.
 pub fn open_folder(dir: &str) -> ActionResult {
     shell_execute("open", dir, "", None)
 }
 
-/// Стандартный диалог выбора файла. Вызывается на потоке интерфейса (STA).
+/// The standard file picker. Called on the UI thread (STA).
 pub fn pick_file(title: &str, filter_name: &str) -> Option<String> {
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
@@ -1439,7 +1439,7 @@ pub fn pick_file(title: &str, filter_name: &str) -> Option<String> {
     }
 }
 
-/// Сведения о файле для формы: (издатель, описание).
+/// File details for the form: (publisher, description).
 pub fn file_brief(path: &str) -> (Option<String>, Option<String>) {
     match fileinfo::version_info_cached(path) {
         Some(v) => (v.company.clone(), v.description.clone()),
@@ -1510,7 +1510,7 @@ mod tests {
             split_command(r"C:\Windows\notepad.exe"),
             (r"C:\Windows\notepad.exe".into(), String::new())
         );
-        // Путь без кавычек с пробелом: находится по существующему файлу.
+        // An unquoted path with a space is resolved by the existing file.
         let (p, a) = split_command(r"C:\Windows\System32\rundll32.exe shell32.dll,Control_RunDLL");
         assert_eq!(p, r"C:\Windows\System32\rundll32.exe");
         assert_eq!(a, "shell32.dll,Control_RunDLL");

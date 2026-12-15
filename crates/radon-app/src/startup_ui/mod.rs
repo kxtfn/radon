@@ -1,8 +1,8 @@
-//! Раздел «Автозагрузка»: таблица элементов, подробности справа, своя запись (ТЗ 5.4).
+//! Startup section: the table of items, details on the right, our own entries (spec 5.4).
 //!
-//! Ничего не читается, пока раздел не открыт. Перечисление идёт в фоновом потоке при первом
-//! открытии и по кнопке «Обновить» — это не живой список, опроса нет. Изменения выполняются
-//! в коротких фоновых потоках со своим COM.
+//! Nothing is read until the section is opened. Enumeration runs on a background thread on the
+//! first opening and on the Refresh button: it is not a live list, there is no polling. Changes
+//! run on short-lived background threads with their own COM.
 
 mod form;
 mod known;
@@ -10,12 +10,13 @@ mod known;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Key, Layout, RichText, Sense};
+use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
 use radon_core::fileinfo::SigStatus;
 use radon_core::startup::{self, Entry, Kind, Scan};
 
-use crate::glyphs::{self, Glyph};
+use crate::apps_ui::{details_header, header_cell, search_field, toolbar_bar};
+use crate::glyphs::Glyph;
 use crate::i18n::l;
 use crate::icons_ui::Icons;
 use crate::lf;
@@ -45,16 +46,35 @@ impl Col {
             Col::Command => l("Command", "Команда"),
         }
     }
+
+    /// Initial width without the cell margins (8 px on each side).
+    fn width(self) -> f32 {
+        match self {
+            Col::Name => 210.0,
+            Col::Publisher => 150.0,
+            Col::Status => 72.0,
+            Col::Source => 140.0,
+            Col::Command => 320.0,
+        }
+    }
+}
+
+/// Tabs of the details panel.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Tab {
+    #[default]
+    General,
+    Source,
 }
 
 type Id = (Kind, String);
 
-/// Результат фоновой операции.
+/// Result of a background operation.
 struct Done {
     result: Result<String, String>,
-    /// Новое состояние переключённого элемента
+    /// New state of the toggled item
     toggled: Option<(Id, bool)>,
-    /// Что сделать со списком своих записей после успеха
+    /// What to do with the list of our own entries on success
     own_add: Option<Own>,
     own_remove: Option<Own>,
     rescan: bool,
@@ -95,16 +115,16 @@ pub struct StartupPage {
     desc: bool,
     selected: Option<Id>,
     rows: Vec<usize>,
+    tab: Tab,
     form: Option<Form>,
     confirm: Option<Confirm>,
     message: Option<(String, bool, Instant)>,
-    keys_prev: [bool; 5],
     shot_select: Option<String>,
     shot_form: Option<String>,
-    /// Отладка: сразу нажать «Сохранить» в форме из RADON_SHOT_STARTUP_FORM
+    /// Debugging: press Save right away in the form from RADON_SHOT_STARTUP_FORM
     shot_save: bool,
     scroll_to: Option<usize>,
-    /// Отладочный режим снимка: изменения в системе запрещены
+    /// Debug snapshot mode: changes to the system are off
     shot: bool,
 }
 
@@ -115,7 +135,7 @@ impl Default for StartupPage {
 }
 
 impl StartupPage {
-    /// Дёшево: ничего не читает, пока раздел не открыт.
+    /// Cheap: reads nothing until the section is opened.
     pub fn new() -> Self {
         let (job_tx, job_rx) = channel();
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
@@ -138,10 +158,14 @@ impl StartupPage {
             desc: false,
             selected: None,
             rows: Vec::new(),
+            tab: if shot && var("RADON_SHOT_TAB").as_deref() == Some("source") {
+                Tab::Source
+            } else {
+                Tab::General
+            },
             form: None,
             confirm: None,
             message: None,
-            keys_prev: [false; 5],
             shot_select: if shot { var("RADON_SHOT_SELECT") } else { None },
             shot_form: if shot { var("RADON_SHOT_STARTUP_FORM") } else { None },
             shot_save: shot && var("RADON_SHOT_STARTUP_SAVE").is_some(),
@@ -167,10 +191,10 @@ impl StartupPage {
         }
     }
 
-    /// Фоновая операция со своим COM (MTA) на отдельном потоке.
+    /// A background operation with its own COM (MTA) on a separate thread.
     fn job(&mut self, ctx: &egui::Context, f: impl FnOnce() -> Done + Send + 'static) {
-        // Режим снимка рисует окно за пределами экрана и ловит чужие нажатия клавиш:
-        // ничего не меняем в системе.
+        // Snapshot mode draws the window off-screen and catches stray key presses:
+        // change nothing in the system.
         if self.shot {
             self.note(
                 l(
@@ -313,40 +337,41 @@ impl StartupPage {
         self.rows = rows;
     }
 
-    /// Горячие клавиши. Каркас поглощает Ctrl+F, F5, Esc и стрелки сам, поэтому здесь
-    /// смотрим на нажатое состояние клавиш и ловим момент нажатия.
+    /// Section shortcuts. The window-wide handler only takes keys while Processes is open,
+    /// so the keys are consumed here directly.
     fn keyboard(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| {
-            [
-                i.modifiers.command && i.key_down(Key::F),
-                i.key_down(Key::F5),
-                i.key_down(Key::Escape),
-                i.key_down(Key::ArrowUp),
-                i.key_down(Key::ArrowDown),
-            ]
-        });
-        let hit: Vec<bool> = now.iter().zip(self.keys_prev).map(|(n, p)| *n && !p).collect();
-        self.keys_prev = now;
+        // Any focused widget (the search or a form field) keeps Esc and the arrows.
         let typing = ctx.memory(|m| m.focused()).is_some();
-        if hit[0] {
+        let in_search = ctx.memory(|m| m.has_focus(self.search_id));
+        let list = !typing && self.form.is_none() && !self.rows.is_empty();
+        // With the delete question open, Esc belongs to the dialog.
+        let esc_ours = in_search || (!typing && self.confirm.is_none());
+        let (find, refresh, esc, up, down) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, Key::F),
+                i.consume_key(Modifiers::NONE, Key::F5),
+                esc_ours && i.consume_key(Modifiers::NONE, Key::Escape),
+                list && i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                list && i.consume_key(Modifiers::NONE, Key::ArrowDown),
+            )
+        });
+        if find {
             ctx.memory_mut(|m| m.request_focus(self.search_id));
         }
-        if hit[1] {
+        if refresh {
             self.rescan(ctx);
         }
-        if hit[2] {
-            if ctx.memory(|m| m.has_focus(self.search_id)) {
+        if esc {
+            if in_search {
                 self.search.clear();
                 ctx.memory_mut(|m| m.surrender_focus(self.search_id));
-            } else if self.confirm.is_none() && !typing {
-                if self.form.is_some() {
-                    self.form = None;
-                } else {
-                    self.selected = None;
-                }
+            } else if self.form.is_some() {
+                self.form = None;
+            } else {
+                self.selected = None;
             }
         }
-        if (hit[3] || hit[4]) && !typing && self.form.is_none() && !self.rows.is_empty() {
+        if up || down {
             let cur = self.selected.as_ref().and_then(|s| {
                 self.rows
                     .iter()
@@ -354,7 +379,7 @@ impl StartupPage {
             });
             let n = self.rows.len();
             let next = match cur {
-                Some(i) if hit[3] => i.saturating_sub(1),
+                Some(i) if up => i.saturating_sub(1),
                 Some(i) => (i + 1).min(n - 1),
                 None => 0,
             };
@@ -398,11 +423,11 @@ impl StartupPage {
                 .frame(egui::Frame::new().fill(t.panel))
                 .show(ui, |ui| {
                     if let Some(f) = &mut self.form {
-                        let mut act = f.show(ui, elevated, self.jobs > 0);
+                        let mut act = f.show(ui, icons, elevated, self.jobs > 0);
                         if self.shot_save && self.loaded && matches!(act, FormAct::None) {
                             self.shot_save = false;
                             act = f.save_act();
-                            // Явно заказанная запись из отладочного режима, не случайное нажатие.
+                            // An explicit save ordered by the debug mode, not a stray key press.
                             self.shot = false;
                         }
                         self.form_act(&ctx, act, elevated);
@@ -412,7 +437,7 @@ impl StartupPage {
                 });
         }
 
-        // Остаток места справа от панели подробностей.
+        // The rest of the space, left of the details panel.
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg))
             .show(ui, |ui| {
@@ -420,7 +445,9 @@ impl StartupPage {
                 self.toolbar(ui, &ctx);
                 ui.spacing_mut().item_spacing.y = 6.0;
                 if !self.loaded {
-                    ui.centered_and_justified(|ui| ui.spinner());
+                    ui.centered_and_justified(|ui| {
+                        ui.label(RichText::new(l("Loading…", "Загрузка…")).color(t.weak));
+                    });
                 } else if self.rows.is_empty() {
                     ui.add_space(24.0);
                     ui.vertical_centered(|ui| {
@@ -433,69 +460,23 @@ impl StartupPage {
         self.confirm_modal(&ctx);
     }
 
-    fn search_field(&mut self, ui: &mut egui::Ui, width: f32) {
-        let t = theme::t(ui);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, size::CONTROL), Sense::hover());
-        let focused = ui.ctx().memory(|m| m.has_focus(self.search_id));
-        ui.painter().rect(
-            rect,
-            3.0,
-            t.field,
-            egui::Stroke::new(1.0, if focused { t.accent } else { t.line }),
-            egui::StrokeKind::Inside,
-        );
-        let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(16.0, 0.0), egui::vec2(16.0, 16.0));
-        glyphs::paint(ui.painter(), icon, Glyph::Search, t.weak);
-        let kbd = ui
-            .painter()
-            .layout_no_wrap("Ctrl+F".into(), egui::FontId::proportional(11.0), t.faint);
-        let kbd_w = kbd.size().x;
-        if self.search.is_empty() {
-            ui.painter().galley(
-                egui::pos2(rect.right() - 8.0 - kbd_w, rect.center().y - kbd.size().y / 2.0),
-                kbd,
-                t.faint,
-            );
-        }
-        let edit_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + 30.0, rect.top() + 1.0),
-            egui::pos2(rect.right() - 12.0 - kbd_w, rect.bottom() - 1.0),
-        );
-        let hint = if width < 230.0 {
-            l("Search", "Поиск")
-        } else {
-            l("Search: name, publisher or command", "Поиск: имя, издатель или команда")
-        };
-        ui.put(
-            edit_rect,
-            egui::TextEdit::singleline(&mut self.search)
-                .id(self.search_id)
-                .frame(egui::Frame::NONE)
-                .hint_text(RichText::new(hint).color(t.weak))
-                .align(egui::Align2::LEFT_CENTER)
-                .margin(egui::Margin::ZERO),
-        );
-        // `put` ставит курсор за полем ввода, а не за рамкой поиска: сдвигаем его за рамку.
-        let gap = rect.right() + ui.spacing().item_spacing.x - ui.cursor().left();
-        if gap > 0.0 {
-            ui.add_space(gap);
-        }
-    }
-
     fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let t = theme::t(ui);
-        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::TOOLBAR), Sense::hover());
-        ui.painter().rect_filled(bar, 0.0, t.panel);
-        ui.painter()
-            .hline(bar.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0, t.line));
-        let inner = bar.shrink2(egui::vec2(8.0, 0.0));
+        let inner = toolbar_bar(ui);
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(inner)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                let width = (ui.available_width() - 520.0).clamp(140.0, 264.0);
-                self.search_field(ui, width);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let width = (ui.available_width() - 520.0).clamp(140.0, 240.0);
+                search_field(
+                    ui,
+                    &mut self.search,
+                    self.search_id,
+                    width,
+                    l("Search: name, publisher or command", "Поиск: имя, издатель или команда"),
+                );
                 if widgets::tool_button(ui, Some(Glyph::Refresh), Some(l("Refresh", "Обновить")), false, false)
                     .on_hover_text(l(
                         "Read the startup list again (F5)",
@@ -532,7 +513,7 @@ impl StartupPage {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.scanning.is_some() && self.loaded {
-                        ui.spinner();
+                        ui.label(RichText::new(l("Loading…", "Загрузка…")).size(12.0).color(t.weak));
                     }
                     if let Some((m, err, _)) = &self.message {
                         ui.add(
@@ -559,12 +540,14 @@ impl StartupPage {
             .striped(false)
             .resizable(true)
             .sense(Sense::click())
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::initial(210.0).at_least(120.0).clip(true))
-            .column(Column::initial(150.0).at_least(60.0).clip(true))
-            .column(Column::initial(84.0).at_least(60.0).clip(true))
-            .column(Column::initial(140.0).at_least(60.0).clip(true))
-            .column(Column::remainder().at_least(60.0).clip(true).resizable(false));
+            .cell_layout(Layout::left_to_right(Align::Center));
+        for c in Col::ALL {
+            let min = if c == Col::Name { 120.0 } else { 60.0 };
+            tb = tb.column(Column::initial(c.width()).at_least(min).clip(true));
+        }
+        // An empty column on the right takes the free space (as in Processes),
+        // so every real column, Command included, can be resized.
+        tb = tb.column(Column::remainder().resizable(false));
         if let Some(r) = self.scroll_to.take() {
             tb = tb.scroll_to_row(r, None);
         }
@@ -573,34 +556,14 @@ impl StartupPage {
         tb.header(size::HEADER, |mut h| {
             for (i, c) in Col::ALL.iter().enumerate() {
                 h.col(|ui| {
-                    let t = theme::t(ui);
-                    let inner = ui.max_rect();
-                    let outer = inner.expand2(egui::vec2(8.0, 0.0));
-                    if i + 1 < Col::ALL.len() {
-                        ui.painter()
-                            .vline(outer.right() - 0.5, outer.y_range(), egui::Stroke::new(1.0, t.line));
-                    }
-                    let hit = outer.shrink2(egui::vec2(6.0, 0.0));
-                    let r = ui.interact(hit, ui.scope_id().with(("startup-hdr", i)), Sense::click());
-                    let sorted = self.sort == *c;
-                    let color = if sorted || r.hovered() { t.text } else { t.weak };
-                    let p = ui.painter();
-                    let g = p.layout_no_wrap(c.title().to_string(), egui::FontId::proportional(12.0), color);
-                    let y = inner.center().y - g.size().y / 2.0;
-                    let gw = g.size().x;
-                    p.galley(egui::pos2(inner.left(), y), g, color);
-                    if sorted {
-                        let rr = egui::Rect::from_center_size(
-                            egui::pos2(inner.left() + gw + 7.0, inner.center().y),
-                            egui::vec2(12.0, 12.0),
-                        );
-                        glyphs::paint(p, rr, if self.desc { Glyph::SortDown } else { Glyph::SortUp }, color);
-                    }
-                    if r.clicked() {
+                    let sorted = (self.sort == *c).then_some(self.desc);
+                    if header_cell(ui, ("startup-hdr", i), c.title(), false, sorted).clicked() {
                         sort_click = Some(*c);
                     }
                 });
             }
+            // The empty filler column.
+            h.col(|_| {});
         })
         .body(|body| {
             body.rows(size::ROW, self.rows.len(), |mut row| {
@@ -611,15 +574,9 @@ impl StartupPage {
                 for c in Col::ALL {
                     row.col(|ui| {
                         let t = theme::t(ui);
-                        if sel && c == Col::Name {
-                            let outer = ui.max_rect().expand2(egui::vec2(8.0, 0.0));
-                            let stripe =
-                                egui::Rect::from_min_size(outer.left_top(), egui::vec2(2.0, outer.height() + 1.0));
-                            ui.painter()
-                                .with_clip_rect(ui.clip_rect().expand2(egui::vec2(8.0, 1.0)))
-                                .rect_filled(stripe, 0.0, t.accent);
-                        }
-                        let dim = if e.enabled { t.text } else { t.weak };
+                        // On the selected row every text is `seltext` over the `sel` fill.
+                        let fg = |c: egui::Color32| if sel { t.seltext } else { c };
+                        let dim = fg(if e.enabled { t.text } else { t.weak });
                         let plain = |ui: &mut egui::Ui, s: &str, color: egui::Color32| {
                             ui.add(
                                 egui::Label::new(RichText::new(s).color(color))
@@ -632,14 +589,16 @@ impl StartupPage {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 icons.show(ui, icon_path(e));
                                 ui.add_space(6.0);
-                                let tag = own.then(|| {
-                                    ui.painter().layout_no_wrap(
-                                        "Radon".into(),
-                                        egui::FontId::proportional(11.0),
-                                        t.accent,
-                                    )
-                                });
-                                let tag_w = tag.as_ref().map_or(0.0, |g| g.size().x + 8.0);
+                                let tag_font = egui::FontId::proportional(size::SMALL);
+                                let tag_w = if own {
+                                    ui.painter()
+                                        .layout_no_wrap("Radon".into(), tag_font.clone(), t.accent)
+                                        .size()
+                                        .x
+                                        + 8.0
+                                } else {
+                                    0.0
+                                };
                                 let w = (ui.available_width() - tag_w).max(20.0);
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(w, size::ROW),
@@ -652,7 +611,7 @@ impl StartupPage {
                                 if own {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.add(
-                                            egui::Label::new(RichText::new("Radon").size(11.0).color(t.accent))
+                                            egui::Label::new(RichText::new("Radon").font(tag_font).color(fg(t.accent)))
                                                 .selectable(false),
                                         )
                                         .on_hover_text(l("Added by Radon", "Добавлено в Radon"));
@@ -662,16 +621,17 @@ impl StartupPage {
                             Col::Publisher => plain(ui, e.publisher.as_deref().unwrap_or("—"), dim),
                             Col::Status => {
                                 if e.enabled {
-                                    plain(ui, l("Enabled", "Включено"), t.text)
+                                    plain(ui, l("Enabled", "Включено"), fg(t.text))
                                 } else {
-                                    plain(ui, l("Disabled", "Отключено"), t.faint)
+                                    plain(ui, l("Disabled", "Отключено"), fg(t.faint))
                                 }
                             }
                             Col::Source => plain(ui, source_text(e.kind), dim),
-                            Col::Command => plain(ui, &e.command, t.weak),
+                            Col::Command => plain(ui, &e.command, fg(t.weak)),
                         }
                     });
                 }
+                row.col(|_| {});
                 let resp = row.response();
                 if resp.clicked() || resp.secondary_clicked() {
                     select = Some((e.kind, e.id.clone()));
@@ -694,6 +654,42 @@ impl StartupPage {
 
     fn details(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, e: &Entry, icons: &mut Icons, elevated: bool) {
         let t = theme::t(ui);
+        let state = if e.enabled {
+            l("Enabled", "Включено")
+        } else {
+            l("Disabled", "Отключено")
+        };
+        details_header(
+            ui,
+            icons,
+            icon_path(e),
+            &e.name,
+            RichText::new(format!("{state} · {}", source_text(e.kind)))
+                .font(theme::mono(size::SMALL))
+                .color(t.weak),
+        );
+        widgets::tabs(
+            ui,
+            &mut self.tab,
+            &[
+                (Tab::General, l("General", "Общее")),
+                (Tab::Source, l("Source", "Источник")),
+            ],
+        );
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                match self.tab {
+                    Tab::General => self.general(ui, ctx, e, elevated),
+                    Tab::Source => self.source(ui, e),
+                }
+            });
+        });
+    }
+
+    /// General tab: actions, what the item is, what happens if it is disabled, file properties.
+    fn general(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, e: &Entry, elevated: bool) {
+        let t = theme::t(ui);
         let known = self
             .known
             .as_ref()
@@ -701,174 +697,127 @@ impl StartupPage {
             .map(|k| (k.what().to_string(), k.if_disabled().to_string(), k.level));
         let known = known.as_ref();
         let own = self.own_of(e).cloned();
-        // Заголовок: иконка 32 px, имя, под ним состояние и источник.
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.spacing_mut().item_spacing.x = 10.0;
-            icons.show_sized(ui, icon_path(e), crate::icons_ui::LARGE);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add(egui::Label::new(RichText::new(&e.name).font(theme::semibold(15.0)).color(t.text)).truncate());
-                let state = if e.enabled {
-                    l("Enabled", "Включено")
-                } else {
-                    l("Disabled", "Отключено")
+        self.actions(ui, ctx, e, own.as_ref(), elevated);
+
+        // What it is and what happens if it is disabled.
+        let what = match known {
+            Some(k) => k.0.clone(),
+            None => match (&e.description, &e.publisher) {
+                (Some(d), Some(p)) if !d.eq_ignore_ascii_case(p) => format!("{d} ({p})"),
+                (Some(d), _) => d.clone(),
+                (None, Some(p)) => lf!("A program from {}.", "Программа от «{}».", p),
+                (None, None) => l(
+                    "Unknown program: the file has no description or publisher. Check the path and the signature below.",
+                    "Неизвестная программа: у файла нет описания и издателя. Проверьте путь и подпись ниже.",
+                )
+                .to_string(),
+            },
+        };
+        widgets::field(ui, l("What it is", "Что это"), what);
+        if let Some(n) = &e.note
+            && known.is_none()
+        {
+            let k = if e.kind == Kind::Service {
+                l("Service description", "Описание службы")
+            } else {
+                l("Task description", "Описание задачи")
+            };
+            widgets::field(ui, k, n.as_str());
+        }
+        if e.kind == Kind::Service {
+            widgets::field(
+                ui,
+                l("Managing", "Управление"),
+                RichText::new(l(
+                    "This is a service that starts with Windows. It is shown here for completeness; services are managed in the Services section.",
+                    "Это служба, которая запускается вместе с Windows. Она показана здесь для полноты картины; службами управляют в разделе «Службы».",
+                ))
+                .color(t.weak),
+            );
+        } else {
+            let ifd = match known {
+                Some(k) => k.1.clone(),
+                None => match e.kind {
+                    Kind::Task => l(
+                        "The task will not run at sign-in or at startup. The program itself stays installed.",
+                        "Задача не будет выполняться при входе или при запуске. Сама программа останется установленной.",
+                    )
+                    .to_string(),
+                    _ => lf!(
+                        "{} will not start by itself at sign-in. You can still open it whenever you need.",
+                        "Элемент «{}» не будет запускаться сам при входе. Программу по-прежнему можно открыть, когда нужно.",
+                        e.name
+                    ),
+                },
+            };
+            widgets::field(ui, l("If disabled", "Если отключить"), ifd);
+            if let Some(k) = known {
+                let color = match k.2 {
+                    known::Level::Safe => t.text,
+                    known::Level::Situational => t.amber,
+                    known::Level::NotRecommended => t.red,
                 };
-                ui.label(
-                    RichText::new(format!("{state} · {}", source_text(e.kind)))
-                        .size(12.0)
-                        .color(t.weak),
+                widgets::field(
+                    ui,
+                    l("Recommendation", "Рекомендация"),
+                    RichText::new(k.2.text()).color(color),
                 );
-            });
+            }
+        }
+
+        let r = widgets::mono_box(ui, l("Command", "Команда"), &e.command);
+        let cmd = e.command.clone();
+        r.context_menu(|ui| {
+            if ui.button(l("Copy command", "Копировать команду")).clicked() {
+                ui.ctx().copy_text(cmd.clone());
+                ui.close();
+            }
         });
-        ui.add_space(10.0);
-        let (sep, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter()
-            .hline(sep.x_range(), sep.center().y, egui::Stroke::new(1.0, t.line));
 
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-                self.actions(ui, ctx, e, own.as_ref(), elevated);
-
-                // Что это и что будет, если отключить.
-                let what = match known {
-                    Some(k) => k.0.clone(),
-                    None => match (&e.description, &e.publisher) {
-                        (Some(d), Some(p)) if !d.eq_ignore_ascii_case(p) => format!("{d} ({p})"),
-                        (Some(d), _) => d.clone(),
-                        (None, Some(p)) => lf!("A program from {}.", "Программа от «{}».", p),
-                        (None, None) => l(
-                            "Unknown program: the file has no description or publisher. Check the path and the signature below.",
-                            "Неизвестная программа: у файла нет описания и издателя. Проверьте путь и подпись ниже.",
-                        )
-                        .to_string(),
-                    },
-                };
-                widgets::field(ui, l("What it is", "Что это"), what);
-                if let Some(n) = &e.note
-                    && known.is_none()
-                {
-                    let k = if e.kind == Kind::Service {
-                        l("Service description", "Описание службы")
-                    } else {
-                        l("Task description", "Описание задачи")
-                    };
-                    widgets::field(ui, k, n.as_str());
-                }
-                if e.kind == Kind::Service {
-                    widgets::field(
-                        ui,
-                        l("Managing", "Управление"),
-                        RichText::new(l(
-                            "This is a service that starts with Windows. It is shown here for completeness; services are managed in the Services section.",
-                            "Это служба, которая запускается вместе с Windows. Она показана здесь для полноты картины; службами управляют в разделе «Службы».",
-                        ))
-                        .color(t.weak),
-                    );
-                } else {
-                    let ifd = match known {
-                        Some(k) => k.1.clone(),
-                        None => match e.kind {
-                            Kind::Task => l(
-                                "The task will not run at sign-in or at startup. The program itself stays installed.",
-                                "Задача не будет выполняться при входе или при запуске. Сама программа останется установленной.",
-                            )
-                            .to_string(),
-                            _ => lf!(
-                                "{} will not start by itself at sign-in. You can still open it whenever you need.",
-                                "Элемент «{}» не будет запускаться сам при входе. Программу по-прежнему можно открыть, когда нужно.",
-                                e.name
-                            ),
-                        },
-                    };
-                    widgets::field(ui, l("If disabled", "Если отключить"), ifd);
-                    if let Some(k) = known {
-                        let color = match k.2 {
-                            known::Level::Safe => t.text,
-                            known::Level::Situational => t.amber,
-                            known::Level::NotRecommended => t.red,
-                        };
-                        widgets::field(
-                            ui,
-                            l("Recommendation", "Рекомендация"),
-                            RichText::new(k.2.text()).color(color),
-                        );
-                    }
-                }
-
-                self.source(ui, e);
-                let r = widgets::mono_box(ui, l("Command", "Команда"), &e.command);
-                let cmd = e.command.clone();
-                r.context_menu(|ui| {
-                    if ui.button(l("Copy command", "Копировать команду")).clicked() {
-                        ui.ctx().copy_text(cmd.clone());
-                        ui.close();
-                    }
-                });
-
-                ui.add_space(2.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                widgets::kv_top(ui);
-                let dash = "—".to_string();
-                widgets::kv_row(ui, l("File", "Файл"), e.path.clone().unwrap_or_else(|| dash.clone()));
-                widgets::kv_row(ui, l("Publisher", "Издатель"), e.publisher.clone().unwrap_or_else(|| dash.clone()));
-                widgets::kv_row(ui, l("Description", "Описание"), e.description.clone().unwrap_or_else(|| dash.clone()));
-                widgets::kv_row(ui, l("Version", "Версия"), e.version.clone().unwrap_or_else(|| dash.clone()));
-                if let Some(sig) = &e.signature {
-                    widgets::kv_row(ui, l("Digital signature", "Цифровая подпись"), sig_text(ui, sig));
-                }
-                let running = if e.pids.is_empty() {
-                    RichText::new(l("No", "Нет")).color(t.weak)
-                } else {
-                    let pids: Vec<String> = e.pids.iter().map(|p| p.to_string()).collect();
-                    RichText::new(lf!("Yes, PID {}", "Да, PID {}", pids.join(", "))).color(t.text)
-                };
-                widgets::kv_row(ui, l("Running now", "Запущен сейчас"), running);
-                if let Some(ti) = &e.task {
-                    let mut when = Vec::new();
-                    if e.kind == Kind::Service {
-                        when.push(l("Automatic (delayed start)", "Автоматически (отложенный запуск)").to_string());
-                    } else {
-                        if ti.logon {
-                            when.push(l("At sign-in", "При входе").to_string());
-                        }
-                        if ti.boot {
-                            when.push(l("At startup", "При запуске").to_string());
-                        }
-                        if let Some(d) = ti.delay {
-                            when.push(lf!("delay {} s", "задержка {} с", d));
-                        }
-                    }
-                    widgets::kv_row(ui, l("Trigger", "Когда"), when.join(", "));
-                    if e.kind == Kind::Task {
-                        widgets::kv_row(
-                            ui,
-                            l("Highest privileges", "Права администратора"),
-                            if ti.highest { l("Yes", "Да") } else { l("No", "Нет") },
-                        );
-                        if let Some(a) = &ti.author {
-                            widgets::kv_row(ui, l("Author", "Автор"), a.as_str());
-                        }
-                    }
-                } else if e.kind == Kind::Service {
-                    widgets::kv_row(ui, l("Trigger", "Когда"), l("Automatic", "Автоматически"));
-                }
-                if let Some(u) = &e.user {
-                    widgets::kv_row(ui, l("Runs as", "От имени"), u.as_str());
-                }
-                if let Some(ft) = e.disabled_at {
-                    widgets::kv_row(ui, l("Disabled on", "Отключено"), crate::fmt::datetime(ft));
-                }
-                if own.is_some() {
-                    widgets::kv_row(ui, l("Added by", "Кем добавлено"), RichText::new("Radon").color(t.accent));
-                }
-            });
-        });
+        ui.add_space(2.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        widgets::kv_top(ui);
+        let dash = "—".to_string();
+        widgets::kv_row(ui, l("File", "Файл"), e.path.clone().unwrap_or_else(|| dash.clone()));
+        widgets::kv_row(
+            ui,
+            l("Publisher", "Издатель"),
+            e.publisher.clone().unwrap_or_else(|| dash.clone()),
+        );
+        widgets::kv_row(
+            ui,
+            l("Description", "Описание"),
+            e.description.clone().unwrap_or_else(|| dash.clone()),
+        );
+        widgets::kv_row(
+            ui,
+            l("Version", "Версия"),
+            e.version.clone().unwrap_or_else(|| dash.clone()),
+        );
+        if let Some(sig) = &e.signature {
+            widgets::kv_row(ui, l("Digital signature", "Цифровая подпись"), sig_text(ui, sig));
+        }
+        let running = if e.pids.is_empty() {
+            RichText::new(l("No", "Нет")).color(t.weak)
+        } else {
+            let pids: Vec<String> = e.pids.iter().map(|p| p.to_string()).collect();
+            RichText::new(lf!("Yes, PID {}", "Да, PID {}", pids.join(", "))).color(t.text)
+        };
+        widgets::kv_row(ui, l("Running now", "Запущен сейчас"), running);
+        if let Some(ft) = e.disabled_at {
+            widgets::kv_row(ui, l("Disabled on", "Отключено"), crate::fmt::datetime(ft));
+        }
+        if own.is_some() {
+            widgets::kv_row(
+                ui,
+                l("Added by", "Кем добавлено"),
+                RichText::new("Radon").color(t.accent),
+            );
+        }
+        widgets::kv_bottom(ui);
     }
 
-    /// Кнопки: включить/отключить, изменить/удалить своё, открыть расположение файла.
+    /// Buttons: enable/disable, edit/delete our own entry, open the file location.
     fn actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, e: &Entry, own: Option<&Own>, elevated: bool) {
         let t = theme::t(ui);
         let locked = e.kind.needs_admin() && !elevated;
@@ -955,7 +904,7 @@ impl StartupPage {
         }
     }
 
-    /// Точный источник и кнопка, которая его открывает.
+    /// Source tab: the exact source with a button that opens it, and how the item starts.
     fn source(&mut self, ui: &mut egui::Ui, e: &Entry) {
         let (text, button): (String, Option<&str>) = match e.kind {
             Kind::Run { .. } => (
@@ -1014,6 +963,48 @@ impl StartupPage {
         {
             self.note(err, true);
         }
+
+        ui.add_space(2.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        widgets::kv_top(ui);
+        widgets::kv_row(ui, l("Type", "Тип"), source_text(e.kind));
+        if let Some(ti) = &e.task {
+            let mut when = Vec::new();
+            if e.kind == Kind::Service {
+                when.push(l("Automatic (delayed start)", "Автоматически (отложенный запуск)").to_string());
+            } else {
+                if ti.logon {
+                    when.push(l("At sign-in", "При входе").to_string());
+                }
+                if ti.boot {
+                    when.push(l("At startup", "При запуске").to_string());
+                }
+                if let Some(d) = ti.delay {
+                    when.push(lf!("delay {} s", "задержка {} с", d));
+                }
+            }
+            widgets::kv_row(ui, l("Trigger", "Когда"), when.join(", "));
+            if e.kind == Kind::Task {
+                widgets::kv_row(
+                    ui,
+                    l("Highest privileges", "Права администратора"),
+                    if ti.highest {
+                        l("Yes", "Да")
+                    } else {
+                        l("No", "Нет")
+                    },
+                );
+                if let Some(a) = &ti.author {
+                    widgets::kv_row(ui, l("Author", "Автор"), a.as_str());
+                }
+            }
+        } else if e.kind == Kind::Service {
+            widgets::kv_row(ui, l("Trigger", "Когда"), l("Automatic", "Автоматически"));
+        }
+        if let Some(u) = &e.user {
+            widgets::kv_row(ui, l("Runs as", "От имени"), u.as_str());
+        }
+        widgets::kv_bottom(ui);
     }
 
     fn form_act(&mut self, ctx: &egui::Context, act: FormAct, elevated: bool) {
@@ -1030,7 +1021,7 @@ impl StartupPage {
                 );
             }
             FormAct::TestRun(p) => {
-                // Как запустит Windows: задача — в своей рабочей папке, запись реестра — из системной папки.
+                // As Windows would start it: a task in its working folder, a registry entry from System32.
                 let dir = if p.own.when == When::Task {
                     p.workdir.clone()
                 } else {
@@ -1110,7 +1101,7 @@ fn remove_own(o: &Own) -> Result<(), String> {
     }
 }
 
-/// Записать элемент (выполняется в фоновом потоке с COM).
+/// Writes the item (runs on a background thread with COM).
 fn save_plan(p: form::Plan, old: Option<Own>) -> Done {
     let same = old.as_ref().is_some_and(|o| o.matches(p.own.when.kind(), &p.own.id));
     let r = match p.own.when {
@@ -1133,7 +1124,7 @@ fn save_plan(p: form::Plan, old: Option<Own>) -> Done {
     if let Err(e) = r {
         return Done::msg(Err(e));
     }
-    // Изменили место или имя — убираем старую запись (она тоже наша).
+    // The place or the name changed: remove the old entry (it is ours too).
     let mut warn = None;
     if let Some(o) = &old
         && !same
@@ -1156,7 +1147,7 @@ fn save_plan(p: form::Plan, old: Option<Own>) -> Done {
     d
 }
 
-/// Иконка: файл программы, иначе сам ярлык.
+/// Icon: the program file, otherwise the shortcut itself.
 fn icon_path(e: &Entry) -> Option<&str> {
     e.path.as_deref().or(e.shortcut.as_deref())
 }

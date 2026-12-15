@@ -1,6 +1,6 @@
-//! Встроенный список известных элементов автозагрузки: что это и что будет, если отключить.
-//! Совпадение ищется по имени exe (в пути или в команде), по имени элемента, по части пути
-//! и в последнюю очередь по издателю.
+//! Built-in list of known startup items: what each one is and what happens if it is disabled.
+//! A match is looked up by exe name (in the path or the command), by item name, by part of
+//! the path and, as a last resort, by publisher.
 
 use radon_core::startup::Entry;
 use serde::Deserialize;
@@ -65,7 +65,7 @@ impl KnownList {
         Self(serde_json::from_str(include_str!("known.json")).unwrap_or_default())
     }
 
-    /// Лучшее совпадение для элемента или None.
+    /// The best match for the item, or None.
     pub fn find(&self, e: &Entry) -> Option<&Known> {
         let file = e
             .path
@@ -96,8 +96,8 @@ impl KnownList {
     }
 }
 
-/// `needle` встречается в `hay` как имя файла: перед ним начало строки, разделитель пути,
-/// кавычка, пробел или «=», а после — конец, кавычка или пробел.
+/// `needle` occurs in `hay` as a file name: preceded by the start of the string, a path
+/// separator, a quote, a space or "=", and followed by the end, a quote or a space.
 fn has_token(hay: &str, needle: &str) -> bool {
     let mut from = 0;
     while let Some(i) = hay[from..].find(needle) {

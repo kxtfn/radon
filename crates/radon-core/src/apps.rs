@@ -1,10 +1,14 @@
-//! Приложения: программы с видимым окном верхнего уровня.
+//! Apps: programs with a visible top-level window.
 //!
-//! `EnumWindows` → видимые окна без владельца, без `WS_EX_TOOLWINDOW`, не скрытые DWM
-//! (cloaked), с заголовком → PID окна. У UWP-приложений окно-рамка принадлежит
-//! ApplicationFrameHost.exe, а настоящий PID берётся из дочернего `Windows.UI.Core.CoreWindow`.
-//! Окна одного процесса объединяются. Один проход стоит около миллисекунды и делается
-//! в фоновом потоке, только пока раздел «Приложения» открыт.
+//! `EnumWindows` → visible windows with no owner, without `WS_EX_TOOLWINDOW`, not cloaked by DWM,
+//! with a title → the window's PID. For UWP apps the frame window belongs to
+//! ApplicationFrameHost.exe; the real PID comes from the child `Windows.UI.Core.CoreWindow`.
+//! Windows of one process are grouped. One pass costs about a millisecond and runs
+//! on a background thread, only while the Apps section is open.
+//!
+//! The pass also notes every process that owns any top-level window (visible or not) and the
+//! hidden main windows of programs that live in the notification area: the UI uses them to
+//! list background apps (Discord or Telegram minimized to the tray, Steam, ShareX).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,32 +18,33 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetShellWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, InternalGetWindowText, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
-    PostMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE, WS_EX_TOOLWINDOW,
+    EnumWindows, FindWindowExW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetShellWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowThreadProcessId, InternalGetWindowText, IsHungAppWindow, IsIconic,
+    IsWindow, IsWindowVisible, PostMessageW, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, WINDOWPLACEMENT,
+    WM_CLOSE, WS_CAPTION, WS_DISABLED, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_THICKFRAME,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
 use crate::actions::ActionResult;
 use crate::util::{err_text, from_wide, wide};
 
-/// Окно приложения.
+/// An app window.
 #[derive(Clone, Debug)]
 pub struct AppWindow {
-    /// HWND как число: так структуру можно передавать между потоками.
+    /// HWND as a number, so the struct can be sent between threads.
     pub hwnd: isize,
-    /// Процесс, которому принадлежит само окно (у UWP — ApplicationFrameHost.exe).
-    /// Перед действием проверяем, что HWND всё ещё его: номера окон переиспользуются.
+    /// Process that owns the window itself (ApplicationFrameHost.exe for UWP).
+    /// Checked before every action: HWND values get reused.
     pub owner_pid: u32,
     pub title: String,
-    /// «Не отвечает» (`IsHungAppWindow`)
+    /// "Not responding" (`IsHungAppWindow`)
     pub hung: bool,
     pub minimized: bool,
-    /// Окно-рамка UWP-приложения
+    /// Frame window of a UWP app
     pub uwp: bool,
 }
 
-/// Процесс с окнами. Окна идут в порядке Z (первое — верхнее).
+/// A process with windows, in Z order (topmost first).
 #[derive(Clone, Debug)]
 pub struct AppProc {
     pub pid: u32,
@@ -48,11 +53,16 @@ pub struct AppProc {
 
 #[derive(Clone, Debug, Default)]
 pub struct AppList {
-    /// По возрастанию PID
+    /// Sorted by PID
     pub apps: Vec<AppProc>,
-    /// Процесс оболочки (explorer.exe рабочего стола): его дочерние программы — не его часть
+    /// Hidden main windows (unowned, titled, of a normal size), by PID: what "Switch to"
+    /// shows again for an app that lives in the notification area. Sorted by PID.
+    pub hidden: Vec<AppProc>,
+    /// PIDs that own at least one top-level window, visible or not. Sorted.
+    pub any_window: Vec<u32>,
+    /// The shell process (desktop explorer.exe): programs it starts are not part of it
     pub shell_pid: u32,
-    /// Сколько занял проход
+    /// How long the pass took
     pub took: Duration,
 }
 
@@ -63,12 +73,36 @@ impl AppList {
             .ok()
             .map(|i| &self.apps[i])
     }
+
+    /// Hidden main windows of the process (empty if there are none).
+    pub fn hidden_of(&self, pid: u32) -> &[AppWindow] {
+        self.hidden
+            .binary_search_by_key(&pid, |a| a.pid)
+            .map_or(&[], |i| &self.hidden[i].windows)
+    }
+
+    /// Whether the process owns any top-level window, visible or not.
+    pub fn has_window(&self, pid: u32) -> bool {
+        self.any_window.binary_search(&pid).is_ok()
+    }
 }
 
-/// Классы окон оболочки, которые видимы, но приложениями не являются.
+/// Shell window classes that are visible but are not apps.
 const SHELL_CLASSES: &[&str] = &["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
 
-/// Один проход по окнам верхнего уровня.
+/// Helper window classes that are never a program's main window, even with a title.
+const HELPER_CLASSES: &[&str] = &[
+    "IME",
+    "MSCTFIME UI",
+    "GDI+ Hook Window Class",
+    "tooltips_class32",
+    "OleMainThreadWndClass",
+    "CicMarshalWndClass",
+    "ConsoleWindowClass",
+    "PseudoConsoleWindow",
+];
+
+/// One pass over the top-level windows.
 pub fn enumerate() -> AppList {
     let start = Instant::now();
     unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> BOOL {
@@ -80,7 +114,24 @@ pub fn enumerate() -> AppList {
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&mut all as *mut Vec<HWND> as isize));
     }
-    let wins = all.into_iter().filter_map(window).collect();
+    let mut wins = Vec::new();
+    let mut hidden = Vec::new();
+    let mut any_window = Vec::with_capacity(all.len());
+    for hwnd in all {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == 0 {
+            continue;
+        }
+        any_window.push(pid);
+        if let Some(w) = window(hwnd) {
+            wins.push(w);
+        } else if let Some(w) = hidden_window(hwnd, pid) {
+            hidden.push((pid, w));
+        }
+    }
+    any_window.sort_unstable();
+    any_window.dedup();
     let mut shell_pid = 0u32;
     unsafe {
         let shell = GetShellWindow();
@@ -90,12 +141,71 @@ pub fn enumerate() -> AppList {
     }
     AppList {
         apps: group(wins),
+        hidden: group(hidden),
+        any_window,
         shell_pid,
         took: start.elapsed(),
     }
 }
 
-/// Окно приложения или None; возвращает и PID программы, к которой окно относится.
+/// A hidden main window: invisible, unowned, enabled, not a tool window or a helper class, with
+/// a title and a normal (restored) size of at least 200×120, that either asks for a taskbar button
+/// (`WS_EX_APPWINDOW`) or has its own frame. Helper windows created with the bare default
+/// `WS_OVERLAPPEDWINDOW` style (message sinks, GPU driver windows) are left out.
+/// Only read here; shown on "Switch to".
+fn hidden_window(hwnd: HWND, owner_pid: u32) -> Option<AppWindow> {
+    unsafe {
+        if IsWindowVisible(hwnd).as_bool() {
+            return None;
+        }
+        if GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+            return None;
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_TOOLWINDOW.0 != 0 {
+            return None;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        if style & WS_DISABLED.0 != 0 {
+            return None;
+        }
+        let framed = style & WS_CAPTION.0 == WS_CAPTION.0
+            && style & WS_THICKFRAME.0 != 0
+            && style & 0x00FF_0000 != WS_OVERLAPPEDWINDOW.0;
+        if ex & WS_EX_APPWINDOW.0 == 0 && !framed {
+            return None;
+        }
+        let mut wp = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        GetWindowPlacement(hwnd, &mut wp).ok()?;
+        let r = wp.rcNormalPosition;
+        if r.right - r.left < 200 || r.bottom - r.top < 120 {
+            return None;
+        }
+        let class = class_name(hwnd);
+        if SHELL_CLASSES.contains(&class.as_str()) || HELPER_CLASSES.contains(&class.as_str()) {
+            return None;
+        }
+        let mut buf = [0u16; 512];
+        let n = InternalGetWindowText(hwnd, &mut buf).max(0) as usize;
+        let title = String::from_utf16_lossy(&buf[..n]);
+        if title.trim().is_empty() {
+            return None;
+        }
+        Some(AppWindow {
+            hwnd: hwnd.0 as isize,
+            owner_pid,
+            title,
+            hung: IsHungAppWindow(hwnd).as_bool(),
+            minimized: IsIconic(hwnd).as_bool(),
+            uwp: false,
+        })
+    }
+}
+
+/// The app window, or None; also returns the PID of the program the window belongs to.
 fn window(hwnd: HWND) -> Option<(u32, AppWindow)> {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() {
@@ -108,7 +218,7 @@ fn window(hwnd: HWND) -> Option<(u32, AppWindow)> {
         if ex & WS_EX_TOOLWINDOW.0 != 0 {
             return None;
         }
-        // Скрытые DWM окна: приостановленные UWP-приложения, окна других рабочих столов.
+        // Windows cloaked by DWM: suspended UWP apps, windows on other virtual desktops.
         let mut cloaked = 0u32;
         if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4).is_ok() && cloaked != 0 {
             return None;
@@ -118,8 +228,8 @@ fn window(hwnd: HWND) -> Option<(u32, AppWindow)> {
             return None;
         }
         let mut buf = [0u16; 512];
-        // InternalGetWindowText не посылает WM_GETTEXT: не ждём ни зависшее окно, ни свой
-        // поток интерфейса (он в это время может ждать нашего ответа).
+        // InternalGetWindowText does not send WM_GETTEXT, so we never wait on a hung window
+        // or on our own UI thread (which may be waiting for this answer).
         let n = InternalGetWindowText(hwnd, &mut buf).max(0) as usize;
         let title = String::from_utf16_lossy(&buf[..n]);
         if title.trim().is_empty() {
@@ -155,8 +265,8 @@ fn window(hwnd: HWND) -> Option<(u32, AppWindow)> {
     }
 }
 
-/// Окно самого UWP-приложения: обычно дочернее у рамки; у свёрнутого приложения
-/// Windows отцепляет его от рамки, и тогда ищем окно верхнего уровня с тем же заголовком.
+/// The UWP app's own window: usually a child of the frame. When the app is minimized,
+/// Windows detaches it, so we look for a top-level window with the same title.
 fn uwp_core_window(frame: HWND, title: &str) -> Option<HWND> {
     const CORE: PCWSTR = w!("Windows.UI.Core.CoreWindow");
     unsafe {
@@ -178,7 +288,7 @@ fn class_name(hwnd: HWND) -> String {
     from_wide(&buf[..n])
 }
 
-/// Объединить окна по PID программы. Порядок окон внутри процесса сохраняется.
+/// Groups windows by program PID, keeping each process's window order.
 pub fn group(wins: Vec<(u32, AppWindow)>) -> Vec<AppProc> {
     let mut out: Vec<AppProc> = Vec::new();
     for (pid, w) in wins {
@@ -202,10 +312,14 @@ fn hwnd_of(w: &AppWindow) -> Result<HWND, String> {
     }
 }
 
-/// Вывести окно на передний план (свёрнутое — развернуть).
+/// Brings the window to the front: shows it if it is hidden (an app in the notification
+/// area) and restores it if minimized. Only on an explicit user action.
 pub fn switch_to(w: &AppWindow) -> ActionResult {
     let h = hwnd_of(w)?;
     unsafe {
+        if !IsWindowVisible(h).as_bool() {
+            let _ = ShowWindow(h, SW_SHOW);
+        }
         if IsIconic(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);
         }
@@ -217,19 +331,19 @@ pub fn switch_to(w: &AppWindow) -> ActionResult {
     }
 }
 
-/// Вежливо закрыть окно: программа сама решит, спросить ли о сохранении.
+/// Closes the window politely: the program decides whether to ask about saving.
 pub fn close(w: &AppWindow) -> ActionResult {
     let h = hwnd_of(w)?;
     unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) }.map_err(|e| err_text(&e))
 }
 
-/// Фоновый поток перечисления окон. Проход делается по запросу интерфейса
-/// (раз в тик сборщика, пока раздел открыт); без запросов поток спит.
+/// Background thread that enumerates windows. A pass runs when the UI asks
+/// (once per collector tick while the section is open); otherwise the thread sleeps.
 ///
-/// Интерфейс ждёт ответ несколько миллисекунд в том же кадре ([`AppsWorker::fetch`]):
-/// так новый список рисуется вместе с новым снимком, без лишнего кадра. Если проход
-/// затянулся (например, завис чей-то оконный механизм), кадр не ждёт: ответ придёт позже
-/// и сам попросит перерисовку.
+/// The UI waits a few milliseconds for the answer in the same frame ([`AppsWorker::fetch`]),
+/// so the new list is drawn together with the new snapshot, without an extra frame. If a pass
+/// takes longer (say, some window's message loop hangs), the frame does not wait: the answer
+/// arrives later and requests a repaint itself.
 pub struct AppsWorker {
     tx: Sender<()>,
     rx: Receiver<Arc<AppList>>,
@@ -246,7 +360,7 @@ impl AppsWorker {
             .name("radon-apps".into())
             .spawn(move || {
                 while req_rx.recv().is_ok() {
-                    // Несколько запросов подряд — один проход.
+                    // Several queued requests make one pass.
                     while req_rx.try_recv().is_ok() {}
                     let list = std::panic::catch_unwind(enumerate).unwrap_or_default();
                     let sync = waiting2.load(Ordering::SeqCst);
@@ -262,7 +376,7 @@ impl AppsWorker {
         Self { tx, rx, waiting }
     }
 
-    /// Последний готовый список. С `refresh` — заказать новый проход и подождать его до `wait`.
+    /// The latest finished list. With `refresh`, requests a new pass and waits up to `wait` for it.
     pub fn fetch(&self, refresh: bool, wait: Duration) -> Option<Arc<AppList>> {
         let mut last = self.rx.try_iter().last();
         if refresh {
@@ -306,26 +420,34 @@ mod tests {
         assert_eq!(titles, ["a", "c"]);
     }
 
-    /// Только чтение: перечисление окон должно укладываться в несколько миллисекунд.
+    /// Read-only: enumerating windows must take only a few milliseconds.
     #[test]
     fn enumerate_is_cheap() {
         let l = enumerate();
         let l2 = enumerate();
         println!(
-            "apps: {}, windows: {}, took {:?} / {:?}",
+            "apps: {}, windows: {}, hidden main windows: {}, processes with windows: {}, took {:?} / {:?}",
             l.apps.len(),
             l.apps.iter().map(|a| a.windows.len()).sum::<usize>(),
+            l.hidden.iter().map(|a| a.windows.len()).sum::<usize>(),
+            l.any_window.len(),
             l.took,
             l2.took
         );
         assert!(l2.took < Duration::from_millis(100));
+        assert!(l2.any_window.windows(2).all(|w| w[0] < w[1]));
         for a in &l2.apps {
             assert!(a.windows.iter().all(|w| !w.title.trim().is_empty()));
+            assert!(a.windows.iter().all(|w| l2.has_window(w.owner_pid)));
+        }
+        for a in &l2.hidden {
+            assert!(a.windows.iter().all(|w| !w.title.trim().is_empty()));
+            assert!(l2.has_window(a.pid));
         }
     }
 
-    /// Запускает свой свёрнутый notepad.exe (без перехвата фокуса), находит его окно и закрывает.
-    /// Открывает окно на рабочем столе, поэтому только вручную: `cargo test -- --ignored`.
+    /// Starts its own minimized notepad.exe (without stealing focus), finds its window and closes it.
+    /// Opens a window on the desktop, so it is manual only: `cargo test -- --ignored`.
     #[test]
     #[ignore]
     fn finds_own_notepad() {
@@ -378,7 +500,7 @@ mod tests {
             assert_eq!(w.owner_pid, pid);
             assert!(w.minimized);
             println!("notepad {pid}: {:?}", w.title);
-            // Вежливое закрытие: у пустого «Блокнота» нечего сохранять, он закрывается сам.
+            // Polite close: an empty Notepad has nothing to save, so it closes by itself.
             close(w).expect("WM_CLOSE");
             for _ in 0..50 {
                 std::thread::sleep(Duration::from_millis(100));
