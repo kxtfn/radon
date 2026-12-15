@@ -11,10 +11,13 @@ radon-core = { path = "crates/radon-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows = { version = "0.62", features = [
+    "Wdk_Graphics_Direct3D",
     "Wdk_System_SystemInformation",
     "Wdk_System_Threading",
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
@@ -33,7 +36,10 @@ windows = { version = "0.62", features = [
     "Win32_System_Environment",
     "Win32_System_Kernel",
     "Win32_System_Ole",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
     "Win32_System_Performance",
+    "Win32_System_Power",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_Services",

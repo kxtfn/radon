@@ -122,6 +122,7 @@ pub struct RadonApp {
     shot: Option<crate::shot::Shot>,
     apps: crate::apps_ui::AppsPage,
     startup: crate::startup_ui::StartupPage,
+    system: crate::system_ui::SystemPage,
 }
 
 impl RadonApp {
@@ -160,6 +161,7 @@ impl RadonApp {
             shot: crate::shot::Shot::from_env(),
             apps: crate::apps_ui::AppsPage::new(&cc.egui_ctx),
             startup: crate::startup_ui::StartupPage::new(),
+            system: crate::system_ui::SystemPage::new(&cc.egui_ctx),
         }
     }
 
@@ -1108,6 +1110,10 @@ impl eframe::App for RadonApp {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(t.bg))
                 .show(ui, |ui| self.startup.show(ui, &mut self.icons, self.elevated));
+        } else if self.section == Section::System {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.bg))
+                .show(ui, |ui| self.system.show(ui));
         } else {
             let text = self.section.planned();
             egui::CentralPanel::default()

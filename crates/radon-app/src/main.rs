@@ -16,6 +16,7 @@ mod settings;
 mod shot;
 mod single;
 mod startup_ui;
+mod system_ui;
 mod theme;
 mod widgets;
 
