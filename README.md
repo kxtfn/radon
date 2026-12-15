@@ -1,0 +1,110 @@
+# Radon
+
+**A fast, lightweight Task Manager for Windows that tells you what you're looking at.**
+
+Windows Task Manager shows you *that* something is running. Radon also tells you *what it is*, *who started it*,
+and *whether it's safe to turn off* — for processes, services and startup items alike.
+It's a single small program with no background services and no telemetry, and it can open on
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> instead of the built-in one.
+
+![Radon: the process list with the details panel](docs/processes.png)
+
+**[⬇ Download the latest version](https://github.com/kxtfn/radon/releases/latest)** · Windows 10 and 11, 64-bit
+
+---
+
+## What you get
+
+**Apps** — everything you have running, including programs that sit in the tray with no window
+(Discord, Steam, ShareX…). Each app shows its whole process tree and how much it uses in total.
+
+![Apps](docs/apps.png)
+
+**Processes** — a list or a tree. Click a process to see where it lives, how it was started
+(command line, parent), whether its file is signed, what it has loaded, and where it connects to.
+Rows are tinted by kind — services, Windows, Store apps, suspended — so you can tell them apart at a glance.
+
+**Services** — every Windows service with a plain-language explanation: what it does,
+what stops working if you disable it, and how risky that is. Start, stop or change the start type;
+every change can be undone in one click.
+
+![Services](docs/services.png)
+
+**Startup** — all the places programs start from, in one list: registry, Startup folders,
+scheduled tasks and services. Turn entries off the same way Windows does, or add your own
+(with arguments, a delay, or administrator rights).
+
+![Startup](docs/startup.png)
+
+**System** — CPU (each core), memory modules, graphics cards, disks, network and battery,
+with 1, 5 and 15-minute graphs. **Copy all** puts the whole page on the clipboard as text.
+
+![System](docs/system.png)
+
+Also: light and dark themes, English and Russian, right-click any property to copy it.
+
+## Radon vs. Windows Task Manager
+
+| | Task Manager | Radon |
+|---|:---:|:---:|
+| Processes, CPU / memory / disk / GPU load | ✓ | ✓ |
+| Tray apps listed with your other apps | — | ✓ |
+| Process tree with totals for each branch | — | ✓ |
+| Who started a process, and with what command line | — | ✓ |
+| Digital signature check | — | ✓ |
+| Network connections and traffic per process | — | ✓ |
+| Suspend / resume a process | — | ✓ |
+| What each service does and what breaks without it | — | ✓ |
+| Undo a service change | — | ✓ |
+| Startup: scheduled tasks and services, not only the registry | — | ✓ |
+| Add your own startup entry | — | ✓ |
+| Memory modules, battery wear | partial | ✓ |
+
+## Install
+
+1. Download `Radon-Setup-1.0.1.exe` from [Releases](https://github.com/kxtfn/radon/releases/latest) and run it.
+2. Leave **Open Radon instead of Task Manager** ticked if you want <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> to open Radon.
+
+That's it. Updating is the same: run the newer installer, your settings stay.
+Uninstalling (Settings → Apps) brings the Windows Task Manager back.
+
+Prefer no installer? Download `radon.exe` — it's portable and runs from anywhere.
+To make it open on <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd>, start it as administrator and tick the option in **Settings**.
+
+> Windows may warn about an unknown publisher: the installer isn't code-signed yet.
+> Click **More info → Run anyway**.
+
+## Keyboard
+
+| Key | Action |
+|---|---|
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | search |
+| <kbd>↑</kbd> <kbd>↓</kbd> | move through processes |
+| <kbd>Del</kbd> | end the selected process (asks first) |
+| <kbd>Space</kbd> | pause updates |
+| <kbd>F5</kbd> | refresh once, even while paused |
+| <kbd>Esc</kbd> | clear the search or close the details |
+
+## Why it's light
+
+Radon reads the whole process list with one system call per update, remembers things that don't change
+(paths, icons, signatures), and only collects the expensive details — command lines, modules, connections —
+for the process you're looking at. It draws a new frame only when something changes, so when you aren't
+touching it, it uses almost no CPU.
+
+## Building from source
+
+You need [Rust](https://rustup.rs) (stable).
+
+```powershell
+cargo build --release          # target\release\radon.exe
+cargo test
+```
+
+For the installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`) and run `.\installer\build.ps1`.
+
+The code is split in two: `crates/radon-core` collects the data, `crates/radon-app` is the interface.
+
+## License
+
+Not chosen yet.
