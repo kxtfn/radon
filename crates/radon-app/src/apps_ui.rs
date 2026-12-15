@@ -31,8 +31,8 @@ pub enum AppsAction {
     EndTree(String, Vec<(Key, String)>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ACol {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+pub enum ACol {
     Name,
     Title,
     Status,
@@ -40,6 +40,31 @@ enum ACol {
     Gpu,
     Memory,
     Disk,
+}
+
+/// The Apps table's columns: which ones, in what order, and widths the user set.
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AppsLayout {
+    pub columns: Vec<ACol>,
+    pub widths: HashMap<ACol, f32>,
+}
+
+impl Default for AppsLayout {
+    fn default() -> Self {
+        Self {
+            columns: ACol::ALL.to_vec(),
+            widths: HashMap::new(),
+        }
+    }
+}
+
+/// A change to the column layout, applied after the table is drawn.
+enum ColAct {
+    Toggle(ACol),
+    Move(ACol, usize),
+    Width(ACol, f32),
+    Reset,
 }
 
 impl ACol {
@@ -82,7 +107,8 @@ impl ACol {
     /// Width without the cell margins (8 px on each side), as in Processes.
     fn width(self) -> f32 {
         match self {
-            ACol::Name | ACol::Title => 0.0,
+            ACol::Name => 220.0,
+            ACol::Title => 200.0,
             ACol::Status => 96.0,
             ACol::Cpu | ACol::Gpu => 82.0,
             ACol::Memory => 102.0,
@@ -224,6 +250,9 @@ pub struct AppsPage {
     search_id: egui::Id,
     sort: ACol,
     desc: bool,
+    /// Column being dragged to a new place, and last frame's header cells (for the drop spot)
+    drag: Option<ACol>,
+    header_rects: Vec<(ACol, egui::Rect)>,
     expanded: HashSet<Key>,
     expanded_ver: u64,
     selected: Option<RowId>,
@@ -249,6 +278,8 @@ impl AppsPage {
             search_id: egui::Id::unique("apps-search"),
             sort: ACol::Memory,
             desc: true,
+            drag: None,
+            header_rects: Vec::new(),
             expanded: HashSet::new(),
             expanded_ver: 0,
             selected: None,
@@ -262,7 +293,14 @@ impl AppsPage {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, snap: &Snapshot, icons: &mut Icons, modal: bool) -> Option<AppsAction> {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        snap: &Snapshot,
+        icons: &mut Icons,
+        modal: bool,
+        layout: &mut AppsLayout,
+    ) -> Option<AppsAction> {
         let ctx = ui.ctx().clone();
         let worker = self.worker.get_or_insert_with(|| {
             let c = ctx.clone();
@@ -318,7 +356,7 @@ impl AppsPage {
                 );
             });
         } else {
-            self.table(ui, snap, icons, &mut acts);
+            self.table(ui, layout, snap, icons, &mut acts);
         }
 
         self.apply(acts, snap)
@@ -487,42 +525,82 @@ impl AppsPage {
         );
     }
 
-    fn table(&mut self, ui: &mut egui::Ui, snap: &Snapshot, icons: &mut Icons, acts: &mut Vec<Act>) {
+    fn table(
+        &mut self,
+        ui: &mut egui::Ui,
+        layout: &mut AppsLayout,
+        snap: &Snapshot,
+        icons: &mut Icons,
+        acts: &mut Vec<Act>,
+    ) {
+        // Name is always there; the rest is the user's choice and order.
+        let cols: Vec<ACol> = std::iter::once(ACol::Name)
+            .chain(layout.columns.iter().copied().filter(|&c| c != ACol::Name))
+            .collect();
+        let width = |c: ACol| layout.widths.get(&c).copied().unwrap_or_else(|| c.width());
+        let total: f32 = cols.iter().map(|&c| width(c) + 16.0).sum();
+        let mut col_acts = Vec::new();
         // Widened columns scroll sideways instead of running under the details panel.
-        let avail = ui.available_width();
         egui::ScrollArea::horizontal()
             .id_salt("apps-h")
             .auto_shrink(false)
             .show(ui, |ui| {
-                ui.set_max_width(avail);
-                self.table_inner(ui, avail, snap, icons, acts)
+                ui.set_min_width(total + 18.0);
+                self.table_inner(ui, &cols, &width, snap, icons, acts, &mut col_acts)
             });
+        for a in col_acts {
+            match a {
+                ColAct::Toggle(c) => {
+                    if let Some(i) = layout.columns.iter().position(|&x| x == c) {
+                        layout.columns.remove(i);
+                    } else {
+                        layout.columns.push(c);
+                    }
+                }
+                ColAct::Move(c, to) => {
+                    if let Some(from) = layout.columns.iter().position(|&x| x == c) {
+                        layout.columns.remove(from);
+                        let to = if to > from { to - 1 } else { to };
+                        layout.columns.insert(to.min(layout.columns.len()), c);
+                    }
+                }
+                ColAct::Width(c, w) => {
+                    layout.widths.insert(c, w);
+                }
+                ColAct::Reset => *layout = AppsLayout::default(),
+            }
+        }
     }
 
-    fn table_inner(&mut self, ui: &mut egui::Ui, avail: f32, snap: &Snapshot, icons: &mut Icons, acts: &mut Vec<Act>) {
-        // In a narrow table (details panel open) the window title does not fit: it is shown
-        // in the details, and the column is hidden so the numbers do not run under the panel.
-        let cols: Vec<ACol> = ACol::ALL
-            .into_iter()
-            .filter(|&c| c != ACol::Title || avail >= 760.0)
-            .collect();
+    #[allow(clippy::too_many_arguments)]
+    fn table_inner(
+        &mut self,
+        ui: &mut egui::Ui,
+        cols: &[ACol],
+        width: &dyn Fn(ACol) -> f32,
+        snap: &Snapshot,
+        icons: &mut Icons,
+        acts: &mut Vec<Act>,
+        col_acts: &mut Vec<ColAct>,
+    ) {
         let mark = crate::widgets::row_marker(ui);
         crate::widgets::quiet_resize_lines(ui);
+        // The table id depends on the order: after a move the widths come from the settings.
         let mut tb = TableBuilder::new(ui)
-            .id_salt("apps")
+            .id_salt(("apps", cols))
             .striped(false)
             .resizable(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
-        for &c in &cols {
-            tb = tb.column(match c {
-                // Name and title share the free space and follow the window size every frame:
-                // with the details panel open the table has to fit into about 660 px.
-                ACol::Name => Column::remainder().at_least(150.0).clip(true).resizable(false),
-                ACol::Title => Column::remainder().at_least(90.0).clip(true).resizable(false),
-                _ => Column::initial(c.width()).range(40.0..=260.0).clip(true),
-            });
+        for &c in cols {
+            tb = tb.column(
+                Column::initial(width(c))
+                    .at_least(if c == ACol::Name { 100.0 } else { 40.0 })
+                    .clip(true),
+            );
         }
+        // Empty filler, so the last column can be resized too.
+        tb = tb.column(Column::remainder());
         if let Some(r) = self.scroll_to.take() {
             tb = tb.scroll_to_row(r, None);
         }
@@ -532,9 +610,13 @@ impl AppsPage {
         let rows = &self.rows;
         let expanded = &self.expanded;
         let selected = self.selected;
+        let mut rects: Vec<(ACol, egui::Rect)> = Vec::with_capacity(cols.len());
+        let prev_rects = std::mem::take(&mut self.header_rects);
+        let drag = &mut self.drag;
         tb.header(size::HEADER_TALL, |mut h| {
-            for &c in &cols {
+            for &c in cols {
                 h.col(|ui| {
+                    rects.push((c, ui.max_rect().expand2(egui::vec2(8.0, 0.0))));
                     let sorted = (sort == c).then_some(desc);
                     let total = match c {
                         ACol::Cpu => crate::procs::column_total(crate::procs::Col::Cpu, snap),
@@ -558,8 +640,27 @@ impl AppsPage {
                     if r.clicked() {
                         acts.push(Act::Sort(c));
                     }
+                    // Drag a header to move the column (Name stays first).
+                    if c != ACol::Name && r.drag_started() {
+                        *drag = Some(c);
+                    }
+                    if r.drag_stopped()
+                        && let (Some(from), Some(pos)) = (drag.take(), r.interact_pointer_pos())
+                    {
+                        let i = prev_rects
+                            .iter()
+                            .position(|(_, rc)| pos.x < rc.center().x)
+                            .unwrap_or(prev_rects.len());
+                        // Index among the user's columns, which exclude Name.
+                        col_acts.push(ColAct::Move(from, i.saturating_sub(1)));
+                    }
+                    r.context_menu(|ui| columns_menu(ui, cols, col_acts));
                 });
             }
+            h.col(|ui| {
+                let r = ui.interact(ui.max_rect(), ui.scope_id().with("apps-hdr-fill"), Sense::click());
+                r.context_menu(|ui| columns_menu(ui, cols, col_acts));
+            });
         })
         .body(|body| {
             body.rows(size::ROW, rows.len(), |mut row| {
@@ -570,7 +671,7 @@ impl AppsPage {
                 };
                 let sel = selected == Some(id);
                 row.set_selected(sel);
-                for &c in &cols {
+                for &c in cols {
                     row.col(|ui| match r {
                         Row::App(_) => app_cell(ui, c, app, sel, disk_lead, snap, expanded, icons, acts),
                         Row::Proc { idx, depth, .. } => {
@@ -578,6 +679,7 @@ impl AppsPage {
                         }
                     });
                 }
+                row.col(|_| {});
                 let resp = row.response();
                 mark(&resp, sel);
                 if resp.clicked() || resp.secondary_clicked() {
@@ -596,9 +698,19 @@ impl AppsPage {
                             acts.push(Act::GoTo(p.raw.pid));
                         }
                         resp.context_menu(|ui| {
-                            ui.label(RichText::new(format!("{} · PID {}", display_name(p), p.raw.pid)).weak());
-                            ui.separator();
-                            if ui.button(l("Go to process", "Перейти к процессу")).clicked() {
+                            widgets::menu_begin(ui);
+                            widgets::menu_header(ui, display_name(p), &format!("PID {}", p.raw.pid));
+                            widgets::menu_separator(ui);
+                            if widgets::menu_item(
+                                ui,
+                                Some(Glyph::Processes),
+                                l("Go to process", "Перейти к процессу"),
+                                None,
+                                true,
+                                false,
+                            )
+                            .clicked()
+                            {
                                 acts.push(Act::GoTo(p.raw.pid));
                                 ui.close();
                             }
@@ -607,6 +719,14 @@ impl AppsPage {
                 }
             });
         });
+        // Widths the user dragged go to the settings (cell rect minus the 2×8 px margins).
+        for &(c, r) in &rects {
+            let w = r.width() - 16.0;
+            if (width(c) - w).abs() > 0.5 {
+                col_acts.push(ColAct::Width(c, w));
+            }
+        }
+        self.header_rects = rects;
     }
 
     fn app_by_key(&self, k: Key) -> Option<&App> {
@@ -1099,7 +1219,7 @@ pub(crate) fn header_cell(
         .vline(outer.right() - 0.5, outer.y_range(), egui::Stroke::new(1.0, t.line));
     // The edges stay free: the column resize handles are there.
     let hit = outer.shrink2(egui::vec2(6.0, 0.0));
-    let r = ui.interact(hit, ui.scope_id().with(id), Sense::click());
+    let r = ui.interact(hit, ui.scope_id().with(id), Sense::click_and_drag());
     let color = if sort_desc.is_some() || r.hovered() {
         t.text
     } else {
@@ -1291,32 +1411,63 @@ fn proc_cell(
     }
 }
 
+/// Right-click on the header: which columns to show.
+fn columns_menu(ui: &mut egui::Ui, cols: &[ACol], acts: &mut Vec<ColAct>) {
+    widgets::menu_begin(ui);
+    ui.set_min_width(200.0);
+    for c in ACol::ALL.into_iter().filter(|&c| c != ACol::Name) {
+        if widgets::menu_check(ui, cols.contains(&c), c.title(), false).clicked() {
+            acts.push(ColAct::Toggle(c));
+        }
+    }
+    widgets::menu_separator(ui);
+    if widgets::menu_item(ui, None, l("Reset columns", "Столбцы по умолчанию"), None, true, false).clicked()
+    {
+        acts.push(ColAct::Reset);
+        ui.close();
+    }
+}
+
 fn app_menu(ui: &mut egui::Ui, a: &App, acts: &mut Vec<Act>) {
-    ui.label(RichText::new(format!("{} · PID {}", a.name, a.key.0)).weak());
-    ui.separator();
+    use widgets::{menu_begin, menu_header, menu_item, menu_separator};
+    menu_begin(ui);
+    menu_header(ui, &a.name, &format!("PID {}", a.key.0));
+    menu_separator(ui);
     let has = !a.targets().is_empty();
-    if ui
-        .add_enabled(has, egui::Button::new(l("Switch to", "Переключиться")))
-        .clicked()
+    let mut act = |ui: &mut egui::Ui, x: Act| {
+        acts.push(x);
+        ui.close();
+    };
+    if menu_item(ui, Some(Glyph::Apps), l("Switch to", "Переключиться"), None, has, false).clicked() {
+        act(ui, Act::SwitchTo(a.key, None));
+    }
+    if menu_item(ui, Some(Glyph::Close), l("End task", "Снять задачу"), None, has, true).clicked() {
+        act(ui, Act::EndTask(a.key));
+    }
+    if menu_item(
+        ui,
+        Some(Glyph::CloseTree),
+        l("End process tree", "Завершить дерево процессов"),
+        None,
+        true,
+        true,
+    )
+    .clicked()
     {
-        acts.push(Act::SwitchTo(a.key, None));
-        ui.close();
+        act(ui, Act::KillTree(a.key));
     }
-    if ui
-        .add_enabled(has, egui::Button::new(l("End task", "Снять задачу")))
-        .clicked()
+    menu_separator(ui);
+    if menu_item(
+        ui,
+        Some(Glyph::Processes),
+        l("Go to process", "Перейти к процессу"),
+        None,
+        true,
+        false,
+    )
+    .clicked()
     {
-        acts.push(Act::EndTask(a.key));
-        ui.close();
-    }
-    if ui.button(l("End process tree", "Завершить дерево процессов")).clicked() {
-        acts.push(Act::KillTree(a.key));
-        ui.close();
-    }
-    ui.separator();
-    if ui.button(l("Go to process", "Перейти к процессу")).clicked() {
-        acts.push(Act::GoTo(a.key.0));
-        ui.close();
+        act(ui, Act::GoTo(a.key.0));
     }
 }
 

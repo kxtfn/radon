@@ -34,6 +34,8 @@ pub struct Settings {
     pub theme: Theme,
     pub instrument: bool,
     pub diagnostics: bool,
+    /// Apps table: columns, order and widths.
+    pub apps: crate::apps_ui::AppsLayout,
     /// Tint process rows by kind: services, Windows, elevated, Store apps, suspended.
     pub kind_colors: bool,
     /// Column widths set by the user
@@ -60,6 +62,7 @@ impl Default for Settings {
             sort_desc: true,
             theme: Theme::System,
             instrument: true,
+            apps: Default::default(),
             kind_colors: true,
             diagnostics: false,
             widths: HashMap::new(),

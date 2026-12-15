@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.1 — 2026-12-15
+
+### Added
+- **Apps** columns can now be chosen (right-click a column header), moved by dragging the header and resized, including Name; the layout is saved.
+- Settings → Graphics names the GPU Radon draws on, e.g. "OpenGL · Intel(R) UHD Graphics". On a laptop with two GPUs Windows gives Radon the power-saving one.
+- The Apps right-click menus got the same look as in Processes.
+
+### Fixed
+- Numbers in the monospace font sat about 2 px above the words next to them (memory legend, status bar, tables); they now share the baseline.
+
 ## 1.1.0 — 2026-12-15
 
 ### System page, reworked

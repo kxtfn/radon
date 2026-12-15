@@ -206,7 +206,22 @@ pub fn record(cc: &eframe::CreationContext<'_>) {
                 info.device_type == wgpu::DeviceType::Cpu,
             )
         }
-        None => ("OpenGL".to_string(), false),
+        // The GPU OpenGL actually runs on: on a laptop with two GPUs Windows gives Radon the
+        // power-saving one unless the user picked another in Settings → Display → Graphics.
+        None => match &cc.gl {
+            Some(gl) => {
+                use eframe::glow::HasContext;
+                let gpu = unsafe { gl.get_parameter_string(eframe::glow::RENDERER) };
+                let gpu = gpu.trim();
+                let soft = gpu.contains("GDI Generic") || gpu.contains("llvmpipe");
+                if gpu.is_empty() {
+                    ("OpenGL".to_string(), false)
+                } else {
+                    (format!("OpenGL · {gpu}"), soft)
+                }
+            }
+            None => ("OpenGL".to_string(), false),
+        },
     };
     // Slow starts (software rendering, slow disks) are worth knowing about.
     if since_start() > 3000 || cc.wgpu_render_state.is_some() {

@@ -187,6 +187,9 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
 }
 
+/// Vertical shift of Consolas as a share of the font size (see `setup`).
+const MONO_Y: f32 = 0.2;
+
 pub fn setup(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
@@ -194,7 +197,17 @@ pub fn setup(ctx: &egui::Context) {
 
     let mut add = |name: &str, file: &str, family: FontFamily| -> bool {
         let Some(b) = load(file) else { return false };
-        fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(b)));
+        let mut data = FontData::from_owned(b);
+        if name == "consolas" {
+            // Consolas has a smaller ascent than Segoe UI, so in a mixed line its digits sit
+            // about 2 px higher than the words next to them: lower it onto Segoe's baseline.
+
+            data = data.tweak(egui::FontTweak {
+                y_offset_factor: MONO_Y,
+                ..Default::default()
+            });
+        }
+        fonts.font_data.insert(name.into(), Arc::new(data));
         fonts.families.entry(family).or_default().insert(0, name.into());
         true
     };

@@ -1407,7 +1407,13 @@ impl eframe::App for RadonApp {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(t.bg))
                 .show(ui, |ui| {
-                    go = self.apps.show(ui, &snap, &mut self.icons, self.confirm.is_some())
+                    go = self.apps.show(
+                        ui,
+                        &snap,
+                        &mut self.icons,
+                        self.confirm.is_some(),
+                        &mut self.settings.apps,
+                    )
                 });
             if let Some(crate::apps_ui::AppsAction::EndTree(name, targets)) = go {
                 self.confirm = Some(Confirm::new(name, true, true, targets));

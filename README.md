@@ -31,7 +31,8 @@ It's a single program with no background services and no telemetry, and it can o
 ## What you get
 
 **Apps** — everything you have running, including programs that sit in the tray with no window
-(Discord, Steam, ShareX…). Each app shows its whole process tree and how much it uses in total.
+(Discord, Steam, ShareX…). Each app shows its whole process tree and how much it uses in total;
+columns can be chosen, moved and resized.
 
 ![Apps](docs/apps.png)
 
