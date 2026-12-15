@@ -890,7 +890,8 @@ fn card(ui: &mut Ui, cx: &mut Cx, head: Head, body: impl FnOnce(&mut Ui, &mut Ed
     let card_key = head.card.card_key();
     let hidden = !cx.layout.get(&card_key, true);
     let editing = !hidden && cx.editing.as_deref() == Some(id.as_str());
-    if !hidden {
+    // The overview repeats the cards: "Copy all" takes the cards only.
+    if !hidden && kind != Kind::Overview {
         widgets::copy_line(ui, String::new());
         widgets::copy_line(
             ui,
@@ -938,7 +939,10 @@ fn card(ui: &mut Ui, cx: &mut Cx, head: Head, body: impl FnOnce(&mut Ui, &mut Ed
                 }
                 if editing {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if widgets::tool_button(ui, None, Some(l("Done", "Готово")), true, false).clicked() {
+                    let done = widgets::tool_button(ui, None, Some(l("Done", "Готово")), true, false);
+                    if done.clicked() {
+                        // The pencil takes this place next frame: it must not inherit the focus.
+                        done.surrender_focus();
                         *cx.editing = None;
                     }
                     if widgets::tool_button(ui, None, Some(l("Reset", "Сбросить")), false, false)
@@ -2095,7 +2099,7 @@ fn figures(ui: &mut Ui, ed: &mut Ed, items: &[Fig]) {
     let t = theme::t(ui);
     let shown: Vec<&Fig> = items
         .iter()
-        .filter(|f| ed.editing || ed.on(f.item, f.default))
+        .filter(|f| ed.editing || ed.on(&format!("fig.{}", f.item), f.default))
         .collect();
     if shown.is_empty() {
         return;
@@ -2112,7 +2116,7 @@ fn figures(ui: &mut Ui, ed: &mut Ed, items: &[Fig]) {
     let p = ui.painter().clone();
     p.rect_filled(rect, 0.0, t.bg);
     for (k, f) in shown.iter().enumerate() {
-        let on = ed.on(f.item, f.default);
+        let on = ed.on(&format!("fig.{}", f.item), f.default);
         let (row, col) = (k / cols, k % cols);
         let cell = Rect::from_min_size(
             rect.min + vec2(col as f32 * cw, row as f32 * ch),
@@ -2140,7 +2144,7 @@ fn figures(ui: &mut Ui, ed: &mut Ed, items: &[Fig]) {
         if ed.editing {
             let b = Rect::from_min_size(pos2(cell.right() - 20.0, cell.top()), vec2(20.0, 20.0));
             if ui.put(b, |ui: &mut Ui| widgets::check(ui, on, "", true)).clicked() {
-                ed.flip(f.item, f.default);
+                ed.flip(&format!("fig.{}", f.item), f.default);
             }
         }
     }
@@ -2173,7 +2177,10 @@ impl Row {
 /// A bordered property table ([`widgets::kv_row`]); in edit mode every row gets a checkbox
 /// in a column on the left.
 fn rows(ui: &mut Ui, ed: &mut Ed, rows: Vec<Row>) {
-    let shown: Vec<Row> = rows.into_iter().filter(|r| ed.editing || ed.on(r.item, true)).collect();
+    let shown: Vec<Row> = rows
+        .into_iter()
+        .filter(|r| ed.editing || ed.on(&format!("row.{}", r.item), true))
+        .collect();
     if shown.is_empty() {
         return;
     }
@@ -2189,7 +2196,7 @@ fn rows(ui: &mut Ui, ed: &mut Ed, rows: Vec<Row>) {
             widgets::kv_top(ui);
             let mut last_item = "";
             for r in shown {
-                let on = ed.on(r.item, true);
+                let on = ed.on(&format!("row.{}", r.item), true);
                 let top = ui.cursor().top();
                 let left = ui.cursor().left();
                 let resp = if on {
@@ -2205,7 +2212,7 @@ fn rows(ui: &mut Ui, ed: &mut Ed, rows: Vec<Row>) {
                 if ed.editing && r.item != last_item {
                     let b = Rect::from_min_size(pos2(left - GUTTER, top), vec2(GUTTER, size::ROW));
                     if ui.put(b, |ui: &mut Ui| widgets::check(ui, on, "", true)).clicked() {
-                        ed.flip(r.item, true);
+                        ed.flip(&format!("row.{}", r.item), true);
                     }
                 }
                 last_item = r.item;

@@ -239,6 +239,8 @@ fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + 
     let mut sampler: Option<Sampler> = None;
     // Samples sent since the UI was last woken.
     let mut unseen = 0u32;
+    // Time of the previous sample, to notice that the system slept in between.
+    let mut prev = tick_ms();
     loop {
         if sh.mode() == Mode::Off {
             // Go to sleep. Re-check after the flag: the mode could have changed in between.
@@ -250,7 +252,7 @@ fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + 
             while wake.try_recv().is_ok() {}
             // After a pause the first sample is a reference point, otherwise it would average over the whole pause.
             if let Some(s) = &mut sampler {
-                s.sample(false, false);
+                prev = s.sample(false, false).tick;
             }
             continue;
         }
@@ -264,6 +266,7 @@ fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + 
                     return;
                 }
                 notify();
+                prev = tick_ms();
                 sampler.insert(s)
             }
         };
@@ -283,6 +286,13 @@ fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + 
         let sample = s.sample(!visible, visible && sh.counts.load(Ordering::SeqCst));
         sh.cpu.store(thread_cycles(), Ordering::Relaxed);
         sh.samples.fetch_add(1, Ordering::Relaxed);
+        // After a sleep the rates would be averaged over the whole sleep: this sample is only a
+        // reference point, the next one is sent.
+        let slept = sample.tick.saturating_sub(prev) > 3 * sh.interval_ms.load(Ordering::SeqCst);
+        prev = sample.tick;
+        if slept {
+            continue;
+        }
         if tx.send(Msg::Sample(Box::new(sample))).is_err() {
             return;
         }
