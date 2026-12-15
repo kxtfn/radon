@@ -14,7 +14,7 @@ use crate::{fmt, theme, widgets};
 
 /// The last 60 samples of (send, receive) bytes/s for the selected process.
 pub type History = VecDeque<(u64, u64)>;
-pub const HISTORY_LEN: usize = 60;
+use radon_core::collector::HISTORY_LEN;
 
 pub fn show(
     ui: &mut egui::Ui,
@@ -51,14 +51,14 @@ pub fn show(
                 graph(ui, hist);
             }
             None => {
-                ui.label(RichText::new(l("No data", "Нет данных")).weak());
+                ui.label(RichText::new(l("— Waiting for two samples", "— Ожидание двух замеров")).weak());
             }
         },
         NetStatus::NeedAdmin => {
             ui.label(
                 RichText::new(l(
-                    "Windows shows per-process traffic only to programs running as administrator.",
-                    "Трафик по процессам Windows показывает только программам с правами администратора.",
+                    "⚠ — Windows shows per-process traffic only to programs running as administrator.",
+                    "⚠ — Трафик по процессам Windows показывает только программам с правами администратора.",
                 ))
                 .weak(),
             );
@@ -72,8 +72,8 @@ pub fn show(
         NetStatus::Error(e) => {
             ui.label(
                 RichText::new(lf!(
-                    "Could not start traffic monitoring: {}",
-                    "Не удалось включить наблюдение за трафиком: {}",
+                    "⚠ — Could not start traffic monitoring: {}",
+                    "⚠ — Не удалось включить наблюдение за трафиком: {}",
                     crate::i18n::core(e)
                 ))
                 .color(theme::bad(ui)),

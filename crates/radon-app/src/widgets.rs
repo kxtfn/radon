@@ -40,7 +40,7 @@ pub fn tool_button(ui: &mut egui::Ui, glyph: Option<Glyph>, text: Option<&str>, 
     } else {
         t.btn
     };
-    let border = if on { t.sel } else { t.line };
+    let border = if on { t.accent } else { t.ctl };
     let p = ui.painter();
     p.rect(rect, 2.0, fill, Stroke::new(1.0, border), StrokeKind::Inside);
     let mut x = if icon_only {
@@ -73,6 +73,7 @@ pub fn tool_button(ui: &mut egui::Ui, glyph: Option<Glyph>, text: Option<&str>, 
             c,
         );
     }
+    focus(ui.painter(), t, &resp);
     resp
 }
 
@@ -165,6 +166,7 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, current: &mut T, items: &[(T
             galley,
             color,
         );
+        focus(p, t, &resp);
         if resp.clicked() {
             *current = *value;
         }
@@ -285,7 +287,7 @@ fn choice(ui: &mut egui::Ui, on: bool, text: &str, round: bool, enabled: bool) -
     let border = if !enabled {
         t.sep
     } else if on {
-        if round { t.accent } else { t.sel }
+        t.accent
     } else if resp.hovered() {
         t.text
     } else {
@@ -300,7 +302,7 @@ fn choice(ui: &mut egui::Ui, on: bool, text: &str, round: bool, enabled: bool) -
         p.rect(
             b,
             1.0,
-            if enabled { t.sel } else { t.faint },
+            if enabled { t.accent } else { t.faint },
             Stroke::NONE,
             StrokeKind::Inside,
         );
@@ -308,7 +310,7 @@ fn choice(ui: &mut egui::Ui, on: bool, text: &str, round: bool, enabled: bool) -
         let at = |x: f32, y: f32| egui::pos2(b.left() + x * s, b.top() + y * s);
         p.line(
             vec![at(3.2, 6.8), at(5.6, 9.2), at(10.0, 4.4)],
-            Stroke::new(1.5, t.seltext),
+            Stroke::new(1.5, t.field),
         );
     } else {
         p.rect(b, 1.0, t.field, Stroke::new(1.0, border), StrokeKind::Inside);
@@ -318,6 +320,7 @@ fn choice(ui: &mut egui::Ui, on: bool, text: &str, round: bool, enabled: bool) -
         galley,
         color,
     );
+    focus(ui.painter(), t, &resp);
     resp
 }
 
@@ -334,4 +337,38 @@ pub fn kv_bottom(ui: &mut egui::Ui) {
 pub fn loading(ui: &mut egui::Ui) {
     let t = theme::t(ui);
     ui.label(egui::RichText::new(crate::i18n::l("Loading…", "Загрузка…")).color(t.weak));
+}
+
+pub fn focus(p: &Painter, t: &theme::Tokens, r: &Response) {
+    if r.has_focus() {
+        p.rect_stroke(r.rect.shrink(1.), 1., Stroke::new(2., t.accent), StrokeKind::Inside);
+    }
+}
+
+pub fn row_marker(ui: &egui::Ui) -> impl Fn(&Response, bool) + use<> {
+    let p = ui.painter().clone();
+    let t = theme::t(ui);
+    move |r, selected| {
+        let p = p.with_clip_rect(r.interact_rect);
+        if selected {
+            p.rect_filled(Rect::from_min_size(r.rect.min, vec2(3., r.rect.height())), 0., t.accent);
+        }
+        focus(&p, t, r);
+    }
+}
+
+pub fn unavailable(ui: &mut egui::Ui, selected: bool, reason: &str) {
+    let t = theme::t(ui);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(egui::RichText::new("—").color(if selected { t.seltext } else { t.faint }))
+            .on_hover_text(reason);
+    });
+}
+
+pub fn waiting_for_sample() -> &'static str {
+    crate::i18n::l("Waiting for two samples", "Ожидание двух замеров")
+}
+
+pub fn gpu_unavailable() -> &'static str {
+    crate::i18n::l("GPU counters unavailable", "Счётчики ГП недоступны")
 }

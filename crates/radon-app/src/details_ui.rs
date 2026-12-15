@@ -473,7 +473,14 @@ fn resources(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>) {
                 ui.label(v);
                 ui.end_row();
             };
-            row(l("CPU", "ЦП"), fmt::pct(p.cpu));
+            row(
+                l("CPU", "ЦП"),
+                if p.cpu_delta.is_some() {
+                    fmt::pct(p.cpu)
+                } else {
+                    format!("— {}", widgets::waiting_for_sample())
+                },
+            );
             row(
                 l("Memory (private working set)", "Память (частный рабочий набор)"),
                 fmt::bytes(r.private_ws),
@@ -506,7 +513,11 @@ fn resources(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>) {
             };
             row(
                 l("Now (read + write)", "Сейчас (чтение + запись)"),
-                fmt::rate(p.io_rate),
+                if p.cpu_delta.is_some() {
+                    fmt::rate(p.io_rate)
+                } else {
+                    format!("— {}", widgets::waiting_for_sample())
+                },
             );
             row(
                 l("Read", "Прочитано"),

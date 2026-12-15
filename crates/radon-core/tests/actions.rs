@@ -24,19 +24,21 @@ fn suspend_resume_kill_own_child() {
     assert_eq!(p.ppid, std::process::id(), "parent is the test process");
     assert!(!p.suspended);
 
-    actions::suspend(pid, false).expect("suspend");
+    let key = (pid, p.create_time);
+    assert!(actions::kill((pid, p.create_time + 1)).is_err());
+    actions::suspend(key, false).expect("suspend");
     assert!(
         find(pid).unwrap().suspended,
         "after NtSuspendProcess all threads are suspended"
     );
 
-    actions::suspend(pid, true).expect("resume");
+    actions::suspend(key, true).expect("resume");
     assert!(!find(pid).unwrap().suspended);
 
-    actions::set_priority(pid, 0x4000).expect("below normal priority");
+    actions::set_priority(key, 0x4000).expect("below normal priority");
     assert_eq!(find(pid).unwrap().base_priority, 6);
 
-    actions::kill(pid).expect("terminate");
+    actions::kill(key).expect("terminate");
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(1), "TerminateProcess with exit code 1");
     assert!(find(pid).is_none());

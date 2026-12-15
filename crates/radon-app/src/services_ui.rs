@@ -711,7 +711,7 @@ impl ServicesPage {
             rect,
             2.0,
             t.field,
-            Stroke::new(1.0, if focused { t.accent } else { t.line }),
+            Stroke::new(1.0, if focused { t.accent } else { t.ctl }),
             egui::StrokeKind::Inside,
         );
         let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(14.0, 0.0), egui::vec2(14.0, 14.0));
@@ -956,6 +956,7 @@ impl ServicesPage {
             }
             cols.retain(|&c| c != drop);
         }
+        let mark = crate::widgets::row_marker(ui);
         let mut tb = TableBuilder::new(ui)
             .id_salt(("services-table", cols.len()))
             .striped(false)
@@ -1056,6 +1057,7 @@ impl ServicesPage {
                 }
                 row.col(|_| {});
                 let resp = row.response();
+                mark(&resp, sel);
                 if resp.clicked() || resp.secondary_clicked() {
                     clicked = Some(s.name.clone());
                 }

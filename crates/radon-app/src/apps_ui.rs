@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Key as KeyCode, Layout, Modifiers, RichText, Sense, text::LayoutJob};
 use egui_extras::{Column, TableBuilder};
+#[cfg(test)]
 use radon_core::actions;
 use radon_core::apps::{self, AppList, AppWindow, AppsWorker};
 use radon_core::collector::{Proc, Snapshot};
@@ -27,6 +28,7 @@ use crate::widgets::{self, Scale};
 pub enum AppsAction {
     /// Open the process in the Processes section
     GoToProcess(u32),
+    EndTree(String, Vec<(Key, String)>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -112,7 +114,7 @@ impl Status {
             Status::Running => l("Running", "Выполняется"),
             Status::Background => l("Background", "В фоне"),
             Status::Suspended => l("Suspended", "Приостановлен"),
-            Status::NotResponding => l("Not responding", "Не отвечает"),
+            Status::NotResponding => l("⚠ Not responding", "⚠ Не отвечает"),
         }
     }
 
@@ -139,6 +141,7 @@ struct App {
     /// (index in snap.procs, depth) in traversal order; the main process comes first
     tree: Vec<(usize, u16)>,
     status: Status,
+    sampled: bool,
     cpu: f32,
     gpu: f32,
     mem: u64,
@@ -209,13 +212,6 @@ enum Act {
     Step(i32),
 }
 
-struct Confirm {
-    name: String,
-    /// Children first, then parents
-    keys: Vec<Key>,
-    critical: bool,
-}
-
 pub struct AppsPage {
     worker: Option<AppsWorker>,
     list: Arc<AppList>,
@@ -233,7 +229,6 @@ pub struct AppsPage {
     selected: Option<RowId>,
     scroll_to: Option<usize>,
     tab: Tab,
-    confirm: Option<Confirm>,
     error: Option<(String, Instant)>,
     /// Snapshot mode: select and expand an app by exe name
     shot_select: Option<String>,
@@ -259,7 +254,6 @@ impl AppsPage {
             selected: None,
             scroll_to: None,
             tab: Tab::General,
-            confirm: None,
             error: None,
             shot_select: crate::shot::Shot::enabled()
                 .then(|| std::env::var("RADON_SHOT_SELECT").ok())
@@ -268,7 +262,7 @@ impl AppsPage {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, snap: &Snapshot, icons: &mut Icons) -> Option<AppsAction> {
+    pub fn show(&mut self, ui: &mut egui::Ui, snap: &Snapshot, icons: &mut Icons, modal: bool) -> Option<AppsAction> {
         let ctx = ui.ctx().clone();
         let worker = self.worker.get_or_insert_with(|| {
             let c = ctx.clone();
@@ -286,7 +280,7 @@ impl AppsPage {
 
         let mut acts = Vec::new();
         // In snapshot mode the window may get focus: stray key presses must not touch other windows.
-        if self.confirm.is_none() && !crate::shot::Shot::enabled() {
+        if !modal && !crate::shot::Shot::enabled() {
             self.keyboard(&ctx, &mut acts);
         }
 
@@ -327,9 +321,7 @@ impl AppsPage {
             self.table(ui, snap, icons, &mut acts);
         }
 
-        let out = self.apply(acts, snap);
-        self.modal(&ctx, snap);
-        out
+        self.apply(acts, snap)
     }
 
     /// Rebuilds the apps and rows only when something changed.
@@ -502,6 +494,7 @@ impl AppsPage {
             .into_iter()
             .filter(|&c| c != ACol::Title || ui.available_width() >= 760.0)
             .collect();
+        let mark = crate::widgets::row_marker(ui);
         let mut tb = TableBuilder::new(ui)
             .id_salt("apps")
             .striped(false)
@@ -554,11 +547,12 @@ impl AppsPage {
                     row.col(|ui| match r {
                         Row::App(_) => app_cell(ui, c, app, sel, disk_lead, snap, expanded, icons, acts),
                         Row::Proc { idx, depth, .. } => {
-                            proc_cell(ui, c, &snap.procs[idx], depth, sel, disk_lead, snap.mem_total, icons)
+                            proc_cell(ui, c, &snap.procs[idx], depth, sel, disk_lead, snap, icons)
                         }
                     });
                 }
                 let resp = row.response();
+                mark(&resp, sel);
                 if resp.clicked() || resp.secondary_clicked() {
                     acts.push(Act::Select(id));
                 }
@@ -633,15 +627,7 @@ impl AppsPage {
                 }
                 Act::KillTree(k) => {
                     let Some(app) = self.app_by_key(k) else { continue };
-                    // The tree is walked from the root; end it in reverse order, children first.
-                    let procs: Vec<&Proc> = app.tree.iter().map(|&(i, _)| &snap.procs[i]).collect();
-                    self.confirm = Some(Confirm {
-                        name: app.name.clone(),
-                        keys: procs.iter().rev().map(|p| p.key()).collect(),
-                        critical: procs
-                            .iter()
-                            .any(|p| actions::is_critical(&p.raw.name) || p.raw.pid <= 4),
-                    });
+                    out = Some(AppsAction::EndTree(app.name.clone(), app_targets(app, snap)));
                 }
                 Act::GoTo(pid) => out = Some(AppsAction::GoToProcess(pid)),
                 Act::Step(d) => {
@@ -664,74 +650,25 @@ impl AppsPage {
         }
         out
     }
-
-    fn modal(&mut self, ctx: &egui::Context, snap: &Snapshot) {
-        let Some(c) = &self.confirm else { return };
-        let mut decision = None;
-        let m = egui::Modal::new(egui::Id::unique("apps-confirm")).show(ctx, |ui| {
-            ui.set_max_width(420.0);
-            ui.label(
-                RichText::new(lf!(
-                    "End “{}” and all its child processes ({})?",
-                    "Завершить «{}» и все дочерние процессы ({})?",
-                    c.name,
-                    c.keys.len()
-                ))
-                .strong(),
-            );
-            ui.add_space(6.0);
-            if c.critical {
-                ui.label(
-                    RichText::new(l(
-                        "This is a critical Windows process. Ending it causes a blue screen and a restart; unsaved work will be lost.",
-                        "Это критический процесс Windows. Его завершение вызовет синий экран и перезагрузку, несохранённые данные пропадут.",
-                    ))
-                    .color(theme::bad(ui)),
-                );
-            } else {
-                ui.label(l(
-                    "Unsaved work in this program will be lost. To close it politely, use “End task”.",
-                    "Несохранённые данные в этой программе будут потеряны. Чтобы закрыть её вежливо, выберите «Снять задачу».",
-                ));
-            }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button(l("End", "Завершить")).clicked() {
-                    decision = Some(true);
-                }
-                if ui.button(l("Cancel", "Отмена")).clicked() {
-                    decision = Some(false);
-                }
-            });
-        });
-        if m.should_close() && decision.is_none() {
-            decision = Some(false);
-        }
-        let Some(yes) = decision else { return };
-        let c = self.confirm.take().unwrap();
-        if !yes {
-            return;
-        }
-        let mut errors = vec![];
-        for k in c.keys {
-            // The PID may have been reused while the question was open: end only the same process.
-            if !snap.get(k.0).is_some_and(|p| p.key() == k) {
-                continue;
-            }
-            if let Err(e) = actions::kill(k.0) {
-                errors.push(format!("PID {}: {}", k.0, crate::i18n::core(&e)));
-            }
-        }
-        if !errors.is_empty() {
-            self.error = Some((
-                lf!("Could not end: {}", "Не удалось завершить: {}", errors.join("; ")),
-                Instant::now(),
-            ));
-        }
-    }
 }
 
-// ───────────────────────────── Data ─────────────────────────────
+fn app_targets(app: &App, snap: &Snapshot) -> Vec<(Key, String)> {
+    app.tree
+        .iter()
+        .rev()
+        .map(|&(i, _)| {
+            let p = &snap.procs[i];
+            (p.key(), p.raw.name.clone())
+        })
+        .collect()
+}
+
+pub fn current_tree(snap: &Snapshot, list: &AppList, key: Key) -> Option<Vec<(Key, String)>> {
+    build_apps(snap, list)
+        .iter()
+        .find(|app| app.key == key)
+        .map(|app| app_targets(app, snap))
+}
 
 fn build_apps(snap: &Snapshot, list: &AppList) -> Vec<App> {
     let mut kids: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -823,6 +760,7 @@ fn build_apps(snap: &Snapshot, list: &AppList) -> Vec<App> {
             path: root.info.path.clone(),
             windows: windows.to_vec(),
             hidden,
+            sampled: tree.iter().any(|&(i, _)| snap.procs[i].cpu_delta.is_some()),
             tree,
             status,
             cpu: cpu.min(100.0),
@@ -958,9 +896,24 @@ fn number(ui: &mut egui::Ui, text: String, scale: Scale, lv: Level, sel: bool) {
         _ if sel => t.seltext,
         Level::Zero => t.faint,
         Level::Critical => t.red,
+        Level::High => t.amber,
         _ => t.text,
     };
-    if inner.width() > Scale::WIDTH8 + 40.0 {
+    if matches!(lv, Level::High | Level::Critical) {
+        let r = ui.interact(inner, ui.auto_id_with("load"), Sense::hover());
+        r.on_hover_text(if lv == Level::Critical {
+            l("⚠ Critical load", "⚠ Критическая нагрузка")
+        } else {
+            l("⚠ High load", "⚠ Высокая нагрузка")
+        });
+        ui.painter().text(
+            inner.left_center(),
+            egui::Align2::LEFT_CENTER,
+            "!",
+            theme::semibold(13.),
+            color,
+        );
+    } else if inner.width() > Scale::WIDTH8 + 40.0 {
         scale.paint(ui.painter(), t, inner.left_center(), 10.0);
     }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -978,10 +931,13 @@ fn numbers(
     mem: u64,
     disk: u64,
     disk_lead: f32,
-    mem_total: u64,
+    snap: &Snapshot,
+    sampled: bool,
     sel: bool,
 ) {
     match c {
+        ACol::Cpu | ACol::Disk if !sampled => widgets::unavailable(ui, sel, widgets::waiting_for_sample()),
+        ACol::Gpu if snap.gpu_total.is_none() => widgets::unavailable(ui, sel, widgets::gpu_unavailable()),
         ACol::Cpu => number(
             ui,
             fmt::pct(cpu),
@@ -997,7 +953,7 @@ fn numbers(
             sel,
         ),
         ACol::Memory => {
-            let total = mem_total.max(1) as f32;
+            let total = snap.mem_total.max(1) as f32;
             // One segment is 128 MB.
             let filled = if mem == 0 {
                 0
@@ -1051,7 +1007,7 @@ pub(crate) fn search_field(ui: &mut egui::Ui, text: &mut String, id: egui::Id, w
         rect,
         2.0,
         t.field,
-        egui::Stroke::new(1.0, if focused { t.accent } else { t.line }),
+        egui::Stroke::new(1.0, if focused { t.accent } else { t.ctl }),
         egui::StrokeKind::Inside,
     );
     let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(14.0, 0.0), egui::vec2(14.0, 14.0));
@@ -1198,6 +1154,10 @@ fn name_cell(
 
 fn status_label(ui: &mut egui::Ui, s: Status, sel: bool) {
     let t = theme::t(ui);
+    if s == Status::Suspended {
+        ui.spacing_mut().item_spacing.x = 3.;
+        glyphs::show(ui, Glyph::Pause, 11., if sel { t.seltext } else { t.amber });
+    }
     ui.add(
         egui::Label::new(RichText::new(s.text()).color(if sel { t.seltext } else { s.color(t) }))
             .selectable(false)
@@ -1258,7 +1218,7 @@ fn app_cell(
             );
         }
         ACol::Status => status_label(ui, a.status, sel),
-        _ => numbers(ui, c, a.cpu, a.gpu, a.mem, a.disk, disk_lead, snap.mem_total, sel),
+        _ => numbers(ui, c, a.cpu, a.gpu, a.mem, a.disk, disk_lead, snap, a.sampled, sel),
     }
 }
 
@@ -1270,7 +1230,7 @@ fn proc_cell(
     depth: u16,
     sel: bool,
     disk_lead: f32,
-    mem_total: u64,
+    snap: &Snapshot,
     icons: &mut Icons,
 ) {
     let t = theme::t(ui);
@@ -1301,7 +1261,8 @@ fn proc_cell(
             p.raw.private_ws,
             p.io_rate,
             disk_lead,
-            mem_total,
+            snap,
+            p.cpu_delta.is_some(),
             sel,
         ),
     }
@@ -1428,14 +1389,14 @@ fn details(ui: &mut egui::Ui, tab: &mut Tab, snap: &Snapshot, a: &App, icons: &m
         egui::Frame::new().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             match *tab {
-                Tab::General => general(ui, a, acts),
+                Tab::General => general(ui, snap, a, acts),
                 Tab::Processes => processes(ui, snap, a, icons, acts),
             }
         });
     });
 }
 
-fn general(ui: &mut egui::Ui, a: &App, acts: &mut Vec<Act>) {
+fn general(ui: &mut egui::Ui, snap: &Snapshot, a: &App, acts: &mut Vec<Act>) {
     let t = theme::t(ui);
     let targets = a.targets();
     let no_window = l(
@@ -1561,10 +1522,34 @@ fn general(ui: &mut egui::Ui, a: &App, acts: &mut Vec<Act>) {
         ui.spacing_mut().item_spacing.y = 0.0;
         widgets::kv_top(ui);
         widgets::kv_row(ui, l("Processes", "Процессов"), a.tree.len().to_string());
-        widgets::kv_row(ui, l("CPU", "ЦП"), fmt::pct(a.cpu));
-        widgets::kv_row(ui, l("GPU", "ГП"), fmt::pct(a.gpu));
+        widgets::kv_row(
+            ui,
+            l("CPU", "ЦП"),
+            if a.sampled {
+                fmt::pct(a.cpu)
+            } else {
+                format!("— {}", widgets::waiting_for_sample())
+            },
+        );
+        widgets::kv_row(
+            ui,
+            l("GPU", "ГП"),
+            if snap.gpu_total.is_some() {
+                fmt::pct(a.gpu)
+            } else {
+                format!("— {}", widgets::gpu_unavailable())
+            },
+        );
         widgets::kv_row(ui, l("Memory", "Память"), fmt::bytes(a.mem));
-        widgets::kv_row(ui, l("Disk", "Диск"), fmt::rate(a.disk));
+        widgets::kv_row(
+            ui,
+            l("Disk", "Диск"),
+            if a.sampled {
+                fmt::rate(a.disk)
+            } else {
+                format!("— {}", widgets::waiting_for_sample())
+            },
+        );
         widgets::kv_row(ui, l("Threads", "Потоков"), fmt::num(a.threads));
         widgets::kv_bottom(ui);
     });
@@ -1670,6 +1655,7 @@ mod tests {
                 suspended: false,
             },
             cpu: 0.0,
+            cpu_delta: Some(0),
             io_rate: 0,
             gpu: 0.0,
             net: None,
@@ -1723,6 +1709,15 @@ mod tests {
         let steam = apps.iter().find(|a| a.key.0 == 30).unwrap();
         assert_eq!(steam.tree.len(), 2);
         assert!(steam.status == Status::Background);
+        let mut consent = crate::app::Confirm::new(steam.name.clone(), true, true, app_targets(steam, &snap));
+        let mut split = list.clone();
+        split.apps.push(apps::AppProc {
+            pid: 31,
+            windows: vec![],
+        });
+        let current = current_tree(&snap, &split, steam.key);
+        assert_eq!(current.as_ref().unwrap().len(), 1);
+        assert_eq!(consent.execute(current, |_| panic!("app split")), Ok(false));
     }
 
     /// Our own `cmd /c start /min /wait notepad` (windows minimized, focus not stolen):
@@ -1743,7 +1738,8 @@ mod tests {
         let col = Collector::spawn(Duration::from_millis(300), Arc::new(|| {}));
         let mut found = None;
         for _ in 0..40 {
-            let snap = col.rx.recv_timeout(Duration::from_secs(2)).expect("snapshot");
+            std::thread::sleep(Duration::from_millis(300));
+            let Some(snap) = col.take_latest() else { continue };
             let list = apps::enumerate();
             let apps = build_apps(&snap, &list);
             let cmd_app = apps.iter().find(|a| a.key.0 == cmd_pid);
@@ -1760,18 +1756,18 @@ mod tests {
                 println!("notepad {}: {:?}, tree {}", n.key.0, n.windows[0].title, n.tree.len());
                 assert!(!names.iter().any(|x| x.eq_ignore_ascii_case("notepad.exe")));
                 let kill: Vec<Key> = c.tree.iter().rev().map(|&(i, _)| snap.procs[i].key()).collect();
-                found = Some((kill, n.windows.clone(), n.key.0));
+                found = Some((kill, n.windows.clone(), n.key));
                 break;
             }
         }
-        let (kill, note_windows, note_pid) = found.expect("cmd and notepad apps not found");
+        let (kill, note_windows, note_key) = found.expect("cmd and notepad apps not found");
         // "Switch to" brings Notepad up over the desktop, so only when explicitly asked.
         if std::env::var_os("RADON_TEST_SWITCH").is_some() {
             println!("switch to notepad: {:?}", apps::switch_to(&note_windows[0]));
         }
         // "End process tree" for cmd: children first.
         for k in &kill {
-            actions::kill(k.0).expect("kill");
+            actions::kill(*k).expect("kill");
         }
         let _ = cmd.wait();
         // "End task" for Notepad: a polite close.
@@ -1780,19 +1776,19 @@ mod tests {
         for _ in 0..30 {
             std::thread::sleep(Duration::from_millis(100));
             let l = apps::enumerate();
-            if let Some(a) = l.get(note_pid) {
+            if let Some(a) = l.get(note_key.0) {
                 println!(
                     "still: {:?}",
                     a.windows.iter().map(|w| (&w.title, w.hung)).collect::<Vec<_>>()
                 );
             }
-            if l.get(note_pid).is_none() {
+            if l.get(note_key.0).is_none() {
                 gone = true;
                 break;
             }
         }
         if !gone {
-            let _ = actions::kill(note_pid);
+            let _ = actions::kill(note_key);
         }
         assert!(gone, "notepad did not close");
     }

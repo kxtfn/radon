@@ -52,13 +52,13 @@ pub struct DetailsRequest {
 /// Background details thread. If requests arrive faster than they are handled,
 /// only the latest one runs (the user is scrolling the list with the arrow keys).
 pub struct DetailsWorker {
-    tx: Sender<DetailsRequest>,
-    pub rx: Receiver<ProcDetails>,
+    tx: Sender<(u64, DetailsRequest)>,
+    pub rx: Receiver<(u64, ProcDetails)>,
 }
 
 impl DetailsWorker {
     pub fn spawn(notify: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let (tx, req_rx) = channel::<DetailsRequest>();
+        let (tx, req_rx) = channel::<(u64, DetailsRequest)>();
         let (res_tx, rx) = channel();
         std::thread::Builder::new()
             .name("radon-details".into())
@@ -67,9 +67,9 @@ impl DetailsWorker {
                     while let Ok(newer) = req_rx.try_recv() {
                         req = newer;
                     }
-                    let d = std::panic::catch_unwind(|| gather(&req));
+                    let d = std::panic::catch_unwind(|| gather(&req.1));
                     if let Ok(d) = d {
-                        if res_tx.send(d).is_err() {
+                        if res_tx.send((req.0, d)).is_err() {
                             break;
                         }
                         notify();
@@ -80,21 +80,31 @@ impl DetailsWorker {
         Self { tx, rx }
     }
 
-    pub fn request(&self, req: DetailsRequest) {
-        let _ = self.tx.send(req);
+    pub fn request(&self, seq: u64, req: DetailsRequest) {
+        let _ = self.tx.send((seq, req));
     }
 }
 
 pub fn gather(req: &DetailsRequest) -> ProcDetails {
     let pid = req.pid;
-    let limited = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION);
+    let verified = |rights| {
+        let handle = open_process(pid, rights)?;
+        if crate::actions::created_at(&handle) != Some(req.create_time) {
+            return Err(windows::core::Error::new(
+                windows::core::HRESULT(0x80070006u32 as i32),
+                crate::actions::STALE_PROCESS,
+            ));
+        }
+        Ok(handle)
+    };
+    let limited = verified(PROCESS_QUERY_LIMITED_INFORMATION);
     let path = req.path.clone();
 
     let cmdline = match &limited {
         Ok(h) => command_line(h).map_err(|e| e.to_string()),
         Err(e) => Err(err_text(e)),
     };
-    let cwd = match open_process(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ) {
+    let cwd = match verified(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ) {
         Ok(h) => current_dir(&h),
         Err(e) => Err(err_text(&e)),
     };
@@ -115,7 +125,14 @@ pub fn gather(req: &DetailsRequest) -> ProcDetails {
         create_time: req.create_time,
         version: path.as_deref().and_then(fileinfo::version_info_cached),
         signature: path.as_deref().map(fileinfo::signature_cached),
-        modules: modules(pid),
+        modules: limited.as_ref().map_err(err_text).and_then(|h| {
+            let list = modules(pid);
+            if crate::actions::created_at(h) == Some(req.create_time) {
+                list
+            } else {
+                Err(crate::actions::STALE_PROCESS.into())
+            }
+        }),
         path,
         cmdline,
         cwd,

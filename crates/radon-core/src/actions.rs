@@ -6,8 +6,9 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, DEBUG_ONLY_THIS_PROCESS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_SET_INFORMATION,
-    PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, STARTUPINFOW, SetPriorityClass, TerminateProcess,
+    CreateProcessW, DEBUG_ONLY_THIS_PROCESS, GetProcessTimes, PROCESS_ACCESS_RIGHTS, PROCESS_CREATION_FLAGS,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SUSPEND_RESUME,
+    PROCESS_TERMINATE, STARTUPINFOW, SetPriorityClass, TerminateProcess,
 };
 use windows::Win32::UI::Shell::{SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{SW_SHOW, SW_SHOWNORMAL};
@@ -39,21 +40,107 @@ pub fn is_critical(name: &str) -> bool {
     CRITICAL_PROCESSES.iter().any(|c| c.eq_ignore_ascii_case(name))
 }
 
-pub fn kill(pid: u32) -> ActionResult {
-    let h = open_process(pid, PROCESS_TERMINATE).map_err(|e| err_text(&e))?;
-    unsafe { TerminateProcess(h.0, 1) }.map_err(|e| err_text(&e))
+pub type ProcessKey = (u32, i64);
+pub const STALE_PROCESS: &str = "The process exited or changed. Refresh the list.";
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Operation {
+    Kill,
+    Suspend,
+    Resume,
+    Priority(u32),
 }
 
-pub fn suspend(pid: u32, resume: bool) -> ActionResult {
-    let h = open_process(pid, PROCESS_SUSPEND_RESUME).map_err(|e| err_text(&e))?;
-    let st = unsafe {
-        if resume {
-            NtResumeProcess(h.0)
-        } else {
-            NtSuspendProcess(h.0)
-        }
+fn checked<H>(
+    (pid, expected): ProcessKey,
+    op: Operation,
+    open: impl FnOnce(u32, PROCESS_ACCESS_RIGHTS) -> Option<H>,
+    created: impl FnOnce(&H) -> Option<i64>,
+    apply: impl FnOnce(&H, Operation) -> ActionResult,
+) -> ActionResult {
+    let access = match op {
+        Operation::Kill => PROCESS_TERMINATE,
+        Operation::Suspend | Operation::Resume => PROCESS_SUSPEND_RESUME,
+        Operation::Priority(_) => PROCESS_SET_INFORMATION,
     };
-    st.ok().map_err(|e| err_text(&e))
+    let handle = open(pid, access | PROCESS_QUERY_LIMITED_INFORMATION).ok_or(STALE_PROCESS)?;
+    if expected <= 0 || created(&handle) != Some(expected) {
+        return Err(STALE_PROCESS.into());
+    }
+    apply(&handle, op)
+}
+
+pub(crate) fn created_at(h: &Handle) -> Option<i64> {
+    use windows::Win32::Foundation::FILETIME;
+    let [mut start, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    unsafe { GetProcessTimes(h.0, &mut start, &mut exit, &mut kernel, &mut user) }.ok()?;
+    (crate::util::ft_to_u64(&exit) == 0).then(|| crate::util::ft_to_u64(&start) as i64)
+}
+
+fn perform(key: ProcessKey, op: Operation) -> ActionResult {
+    checked(
+        key,
+        op,
+        |pid, access| open_process(pid, access).ok(),
+        created_at,
+        |h, op| {
+            unsafe {
+                match op {
+                    Operation::Kill => TerminateProcess(h.0, 1),
+                    Operation::Suspend => NtSuspendProcess(h.0).ok(),
+                    Operation::Resume => NtResumeProcess(h.0).ok(),
+                    Operation::Priority(class) => SetPriorityClass(h.0, PROCESS_CREATION_FLAGS(class)),
+                }
+            }
+            .map_err(|e| err_text(&e))
+        },
+    )
+}
+
+pub fn kill(key: ProcessKey) -> ActionResult {
+    perform(key, Operation::Kill)
+}
+
+pub fn suspend(key: ProcessKey, resume: bool) -> ActionResult {
+    perform(key, if resume { Operation::Resume } else { Operation::Suspend })
+}
+
+#[test]
+fn validate_each_operation_on_the_same_handle() {
+    for op in [
+        Operation::Kill,
+        Operation::Suspend,
+        Operation::Resume,
+        Operation::Priority(0x4000),
+    ] {
+        for (opened, time) in [(false, None), (true, None), (true, Some(12)), (true, Some(11))] {
+            let mut calls = vec![];
+            let result = checked(
+                (42, 11),
+                op,
+                |pid, rights| {
+                    assert_eq!(pid, 42);
+                    assert!(rights.contains(PROCESS_QUERY_LIMITED_INFORMATION));
+                    opened.then_some(123)
+                },
+                |h| {
+                    assert_eq!(*h, 123);
+                    time
+                },
+                |h, action| {
+                    calls.push((*h, action));
+                    Ok(())
+                },
+            );
+            if time == Some(11) {
+                assert_eq!(result, Ok(()));
+                assert_eq!(calls, vec![(123, op)]);
+            } else {
+                assert_eq!(result, Err(STALE_PROCESS.into()));
+                assert!(calls.is_empty());
+            }
+        }
+    }
 }
 
 /// Priority classes: (value, name).
@@ -70,9 +157,8 @@ pub fn priority_name(class: u32) -> &'static str {
     PRIORITIES.iter().find(|p| p.0 == class).map(|p| p.1).unwrap_or("—")
 }
 
-pub fn set_priority(pid: u32, class: u32) -> ActionResult {
-    let h = open_process(pid, PROCESS_SET_INFORMATION).map_err(|e| err_text(&e))?;
-    unsafe { SetPriorityClass(h.0, PROCESS_CREATION_FLAGS(class)) }.map_err(|e| err_text(&e))
+pub fn set_priority(key: ProcessKey, class: u32) -> ActionResult {
+    perform(key, Operation::Priority(class))
 }
 
 /// Opens Explorer with the file selected.
@@ -246,7 +332,6 @@ pub fn open_real_taskmgr(elevated: bool) -> ActionResult {
 /// as ours: an Explorer folder named "radon" has the same title, but it is not our window.
 pub fn focus_window(title: &str) -> bool {
     use windows::Win32::Foundation::{LPARAM, TRUE};
-    use windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };

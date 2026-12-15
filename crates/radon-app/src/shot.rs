@@ -5,6 +5,7 @@
 //! `RADON_SHOT_SELECT=name.exe` selects a process, `RADON_SHOT_TAB=origin|resources|modules|network`,
 //! `RADON_SHOT_THEME=dark|light`, `RADON_SHOT_SECTION=services`, `RADON_SHOT_LANG=ru|en`.
 //! `RADON_SHOT_ANON` hides personal data (see [`Anon`]).
+//! RADON_SHOT_SCALE controls egui zoom (1.0 to 2.0) at a fixed window size.
 //! User settings are not saved in this mode, and "single instance" is not checked.
 
 use std::collections::VecDeque;

@@ -84,17 +84,101 @@ impl Section {
     }
 }
 
-struct Confirm {
-    key: procs::Key,
+type Target = (procs::Key, String);
+pub(crate) struct Confirm {
     name: String,
     tree: bool,
-    critical: bool,
-    count: usize,
+    apps: bool,
+    targets: Vec<Target>,
+    changed: bool,
+    checking: Option<std::sync::mpsc::Receiver<Option<radon_core::collector::Targets>>>,
+}
+
+impl Confirm {
+    pub(crate) fn new(name: String, tree: bool, apps: bool, targets: Vec<Target>) -> Self {
+        Self {
+            name,
+            tree,
+            apps,
+            targets,
+            changed: false,
+            checking: None,
+        }
+    }
+
+    fn root(&self) -> procs::Key {
+        self.targets.last().unwrap().0
+    }
+
+    pub(crate) fn processes(snap: &Snapshot, root: procs::Key, tree: bool) -> Option<Vec<Target>> {
+        use std::collections::{HashMap, HashSet};
+        let p = snap.get(root.0).filter(|p| p.key() == root)?;
+        let mut children = HashMap::new();
+        if tree {
+            for child in &snap.procs {
+                if let Some(parent) = snap.parent_of(&child.raw) {
+                    children.entry(parent.key()).or_insert_with(Vec::new).push(child);
+                }
+            }
+        }
+        let mut todo = vec![p];
+        let mut seen = HashSet::new();
+        let mut targets = vec![];
+        while let Some(p) = todo.pop() {
+            if !seen.insert(p.key()) {
+                return None;
+            }
+            targets.push((p.key(), p.raw.name.clone()));
+            if let Some(kids) = children.remove(&p.key()) {
+                todo.extend(kids);
+            }
+        }
+        targets.reverse();
+        Some(targets)
+    }
+
+    // Sibling order can change with memory use in Apps. Compare membership,
+    // but execute exactly the approved child-first sequence.
+    pub(crate) fn execute(
+        &mut self,
+        current: Option<Vec<Target>>,
+        mut kill: impl FnMut(procs::Key) -> actions::ActionResult,
+    ) -> Result<bool, String> {
+        let current = current.ok_or_else(|| crate::i18n::core(actions::STALE_PROCESS))?;
+        let approved: std::collections::HashSet<_> = self.targets.iter().collect();
+        if current.len() != self.targets.len() || current.iter().any(|t| !approved.contains(t)) {
+            self.targets = current;
+            self.changed = true;
+            return Ok(false);
+        }
+        let mut failed = 0;
+        let mut first = String::new();
+        for (key, _) in &self.targets {
+            if let Err(e) = kill(*key) {
+                if failed == 0 {
+                    first = format!("PID {} · {}", key.0, crate::i18n::core(&e));
+                }
+                failed += 1;
+            }
+        }
+        if failed > 0 {
+            return Err(lf!(
+                "Ended {} of {}. {}",
+                "Завершено {} из {}. {}",
+                self.targets.len() - failed,
+                self.targets.len(),
+                first
+            ));
+        }
+        Ok(true)
+    }
 }
 
 pub struct RadonApp {
     settings: Settings,
     saved: Settings,
+    failed_save: Option<Settings>,
+    settings_warning: Option<String>,
     collector: Collector,
     details: DetailsWorker,
     snap: Arc<Snapshot>,
@@ -106,6 +190,7 @@ pub struct RadonApp {
     selected: Option<procs::Key>,
     det: Option<ProcDetails>,
     det_pending: Option<procs::Key>,
+    details_seq: u64,
     det_tab: Tab,
     confirm: Option<Confirm>,
     toast: Option<(String, Instant)>,
@@ -127,11 +212,27 @@ pub struct RadonApp {
 }
 
 impl RadonApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, warning: Option<String>) -> Self {
         if let Some(anon) = crate::shot::Anon::from_env() {
             cc.egui_ctx.add_plugin(anon);
         }
         theme::setup(&cc.egui_ctx);
+        // RADON_SHOT_PALETTE=graphite|instrument overrides the setting in snapshot mode.
+        let shot_palette = crate::shot::Shot::enabled()
+            .then(|| std::env::var("RADON_SHOT_PALETTE").ok())
+            .flatten();
+        if shot_palette
+            .as_deref()
+            .map_or(settings.instrument, |p| p == "instrument")
+        {
+            theme::palette(&cc.egui_ctx, true);
+        }
+        if crate::shot::Shot::enabled()
+            && let Ok(scale) = std::env::var("RADON_SHOT_SCALE")
+            && let Ok(scale) = scale.parse::<f32>()
+        {
+            cc.egui_ctx.set_zoom_factor(scale.clamp(1., 2.));
+        }
         theme::apply(&cc.egui_ctx, settings.theme);
         let ctx = cc.egui_ctx.clone();
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
@@ -139,6 +240,8 @@ impl RadonApp {
         let details = DetailsWorker::spawn(notify);
         Self {
             saved: settings.clone(),
+            failed_save: None,
+            settings_warning: warning,
             settings,
             collector,
             details,
@@ -151,6 +254,7 @@ impl RadonApp {
             selected: None,
             det: None,
             det_pending: None,
+            details_seq: 0,
             det_tab: Tab::General,
             confirm: None,
             toast: None,
@@ -171,20 +275,22 @@ impl RadonApp {
     }
 
     fn drain(&mut self) {
-        while let Ok(s) = self.collector.rx.try_recv() {
-            if let Some(n) = self
-                .selected
-                .and_then(|k| s.get(k.0).filter(|p| p.key() == k))
-                .and_then(|p| p.net)
-            {
-                if self.net_hist.len() >= crate::net_ui::HISTORY_LEN {
-                    self.net_hist.pop_front();
-                }
-                self.net_hist.push_back((n.send_rate, n.recv_rate));
+        if let Some(s) = self.collector.take_latest() {
+            let manual = s.manual_seq != self.snap.manual_seq;
+            if self.selected == s.history_key {
+                self.net_hist.clone_from(&s.history);
             }
             self.snap = s;
+            if manual {
+                self.det = None;
+                self.details_seq = self.snap.seq;
+                self.request_details();
+            }
         }
-        while let Ok(d) = self.details.rx.try_recv() {
+        while let Ok((seq, d)) = self.details.rx.try_recv() {
+            if seq != self.details_seq {
+                continue;
+            }
             if Some((d.pid, d.create_time)) == self.det_pending {
                 self.det_pending = None;
             }
@@ -199,6 +305,7 @@ impl RadonApp {
             return;
         }
         self.selected = Some(k);
+        self.collector.send(Cmd::Watch(Some(k)));
         self.det = None;
         self.net_hist.clear();
         self.request_details();
@@ -206,17 +313,21 @@ impl RadonApp {
 
     fn request_details(&mut self) {
         let Some(k) = self.selected else { return };
-        let path = self
-            .snap
-            .get(k.0)
-            .filter(|p| p.key() == k)
-            .and_then(|p| p.info.path.clone());
+        let Some(p) = self.snap.get(k.0).filter(|p| p.key() == k) else {
+            self.det_pending = None;
+            return;
+        };
+        let path = p.info.path.clone();
         self.det_pending = Some(k);
-        self.details.request(DetailsRequest {
-            pid: k.0,
-            create_time: k.1,
-            path,
-        });
+        self.details_seq = self.snap.seq;
+        self.details.request(
+            self.details_seq,
+            DetailsRequest {
+                pid: k.0,
+                create_time: k.1,
+                path,
+            },
+        );
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
@@ -226,46 +337,18 @@ impl RadonApp {
     fn result(&mut self, what: &str, r: actions::ActionResult) {
         match r {
             Ok(()) => {
-                self.collector.send(Cmd::RefreshNow);
+                self.collector.send(Cmd::AfterAction);
             }
             Err(e) => self.toast(format!("{what}: {}", crate::i18n::core(&e))),
         }
     }
 
-    fn descendants(&self, root: procs::Key) -> Vec<u32> {
-        let snap = &self.snap;
-        let mut out = vec![];
-        let mut stack = vec![root];
-        while let Some(k) = stack.pop() {
-            out.push(k.0);
-            for p in &snap.procs {
-                if snap.parent_of(&p.raw).is_some_and(|par| par.key() == k) {
-                    stack.push(p.key());
-                }
-            }
-        }
-        out
-    }
-
     fn ask_kill(&mut self, key: procs::Key, tree: bool) {
-        let Some(p) = self.snap.get(key.0).filter(|p| p.key() == key) else {
-            return;
-        };
-        let count = if tree { self.descendants(key).len() } else { 1 };
-        let critical = if tree {
-            self.descendants(key)
-                .iter()
-                .any(|pid| self.snap.get(*pid).is_some_and(|p| actions::is_critical(&p.raw.name)))
+        if let Some(targets) = Confirm::processes(&self.snap, key, tree) {
+            self.confirm = Some(Confirm::new(targets.last().unwrap().1.clone(), tree, false, targets));
         } else {
-            actions::is_critical(&p.raw.name) || p.raw.pid <= 4
-        };
-        self.confirm = Some(Confirm {
-            key,
-            name: procs::display_name(p).to_string(),
-            tree,
-            critical,
-            count,
-        });
+            self.toast(crate::i18n::core(actions::STALE_PROCESS));
+        }
     }
 
     fn apply(&mut self, ctx: &egui::Context, acts: Vec<Act>) {
@@ -277,8 +360,8 @@ impl RadonApp {
                 }
                 Act::Kill(k) => self.ask_kill(k, false),
                 Act::KillTree(k) => self.ask_kill(k, true),
-                Act::Suspend(pid, resume) => {
-                    let r = actions::suspend(pid, resume);
+                Act::Suspend(key, resume) => {
+                    let r = actions::suspend(key, resume);
                     self.result(
                         if resume {
                             l("Could not resume", "Не удалось возобновить")
@@ -288,8 +371,8 @@ impl RadonApp {
                         r,
                     );
                 }
-                Act::Priority(pid, class) => {
-                    let r = actions::set_priority(pid, class);
+                Act::Priority(key, class) => {
+                    let r = actions::set_priority(key, class);
                     self.result(l("Could not change priority", "Не удалось сменить приоритет"), r);
                     self.request_details();
                 }
@@ -367,20 +450,27 @@ impl RadonApp {
         }
     }
 
-    fn do_kill(&mut self, c: &Confirm) {
-        let pids = if c.tree { self.descendants(c.key) } else { vec![c.key.0] };
-        let mut errors = vec![];
-        // Children first, then the parent.
-        for pid in pids.iter().rev() {
-            if let Err(e) = actions::kill(*pid) {
-                errors.push(format!("PID {pid}: {e}"));
-            }
+    fn finish_check(&mut self) {
+        let Some(c) = self.confirm.as_mut() else { return };
+        let Some(rx) = c.checking.as_ref() else { return };
+        let current = match rx.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Ok(Some((snap, list))) => match list {
+                Some(list) => crate::apps_ui::current_tree(&snap, &list, c.root()),
+                None => Confirm::processes(&snap, c.root(), c.tree),
+            },
+            _ => None,
+        };
+        c.checking = None;
+        let result = c.execute(current, actions::kill);
+        if matches!(result, Ok(false)) {
+            return;
         }
-        if errors.is_empty() {
-            self.collector.send(Cmd::RefreshNow);
-        } else {
-            self.toast(lf!("Could not end: {}", "Не удалось завершить: {}", errors.join("; ")));
+        self.confirm = None;
+        if let Err(msg) = result {
+            self.toast(msg);
         }
+        self.collector.send(Cmd::AfterAction);
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
@@ -408,6 +498,7 @@ impl RadonApp {
         if esc && !typing {
             // Esc outside the search box clears the selection and closes the details panel.
             self.selected = None;
+            self.collector.send(Cmd::Watch(None));
             self.det = None;
         }
         if esc && typing {
@@ -416,7 +507,6 @@ impl RadonApp {
         }
         if refresh {
             self.collector.send(Cmd::RefreshNow);
-            self.request_details();
         }
         if space {
             self.set_paused(!self.paused);
@@ -426,6 +516,7 @@ impl RadonApp {
                 self.ask_kill(k, false);
             }
             if up || down {
+                self.view.rebuild(&self.snap, &self.settings, &self.search);
                 let cur = self.selected.and_then(|k| self.view.row_of(&self.snap, k));
                 let n = self.view.len();
                 if n > 0 {
@@ -514,7 +605,7 @@ impl RadonApp {
         let selected = self.section == sec;
         let p = ui.painter();
         if selected {
-            p.rect_filled(rect, 0.0, t.bg);
+            p.rect_filled(rect, 0.0, t.sel);
             p.rect_filled(
                 egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())),
                 0.0,
@@ -523,7 +614,8 @@ impl RadonApp {
         } else if r.hovered() {
             p.rect_filled(rect, 0.0, t.hover);
         }
-        let color = if selected { t.text } else { t.weak };
+        widgets::focus(p, t, &r);
+        let color = if selected { t.seltext } else { t.weak };
         let icon = egui::Rect::from_center_size(rect.center() - egui::vec2(0.0, 8.0), egui::vec2(20.0, 20.0));
         glyphs::paint(p, icon, sec.icon(), color);
         p.text(
@@ -556,12 +648,40 @@ impl RadonApp {
         let val = |text: String| RichText::new(text).font(theme::mono(size::MONO)).color(t.text);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
+            if self.paused {
+                Self::status_item(ui, |ui| {
+                    glyphs::show(ui, Glyph::Pause, 12., t.amber);
+                    ui.label(
+                        RichText::new(lf!("Paused · {}", "Пауза · {}", s.timestamp()))
+                            .size(12.0)
+                            .color(t.amber),
+                    );
+                });
+            }
+            if let Some((msg, at)) = &self.toast
+                && at.elapsed() < Duration::from_secs(6)
+            {
+                let msg = msg.clone();
+                Self::status_item(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&msg).size(12.0).color(t.red)).truncate())
+                        .on_hover_text(msg);
+                });
+                ui.ctx().request_repaint_after(Duration::from_secs(6));
+                return;
+            }
             Self::status_item(ui, |ui| {
-                ui.label(weak(l("CPU", "ЦП")));
+                ui.label(weak(l("CPU", "ЦП")))
+                    .on_hover_ui(|ui| procs::cpu_hint(ui, &s, self.selected, self.settings.diagnostics));
                 widgets::meter(ui, s.cpu_total / 100.0);
-                ui.label(val(fmt::pct(s.cpu_total)));
+                ui.label(val(if s.system_delta.is_some() {
+                    fmt::pct(s.cpu_total)
+                } else {
+                    "—".into()
+                }));
             });
-            if let Some(g) = s.gpu_total {
+            if ui.available_width() > 390.
+                && let Some(g) = s.gpu_total
+            {
                 Self::status_item(ui, |ui| {
                     ui.label(weak(l("GPU", "ГП")));
                     widgets::meter(ui, g / 100.0);
@@ -576,39 +696,45 @@ impl RadonApp {
             Self::status_item(ui, |ui| {
                 ui.label(weak(l("Memory", "Память")));
                 widgets::meter(ui, frac);
-                ui.label(val(lf!(
-                    "{} of {} ({:.0}%)",
-                    "{} из {} ({:.0} %)",
-                    fmt::bytes(s.mem_used),
-                    fmt::bytes(s.mem_total),
-                    frac * 100.0
-                )));
+                if ui.available_width() < 260. {
+                    ui.label(val(fmt::pct(frac * 100.)));
+                } else {
+                    ui.label(val(lf!(
+                        "{} of {} ({:.0}%)",
+                        "{} из {} ({:.0} %)",
+                        fmt::bytes(s.mem_used),
+                        fmt::bytes(s.mem_total),
+                        frac * 100.0
+                    )));
+                }
             });
-            Self::status_item(ui, |ui| {
-                ui.label(weak(l("Processes:", "Процессов:")));
-                ui.label(val(s.procs.len().to_string()));
-            });
-            Self::status_item(ui, |ui| {
-                ui.label(weak(l("Threads:", "Потоков:")));
-                ui.label(val(fmt::num(s.threads_total)));
-            });
-            if self.paused {
+            if ui.available_width() > 190. {
                 Self::status_item(ui, |ui| {
-                    ui.label(
-                        RichText::new(l("Updates paused", "Обновление на паузе"))
-                            .size(12.0)
-                            .color(t.amber),
-                    );
+                    ui.label(weak(l("Processes:", "Процессов:")));
+                    ui.label(val(s.procs.len().to_string()));
                 });
             }
-            if let Some((msg, at)) = &self.toast
-                && at.elapsed() < Duration::from_secs(6)
-            {
-                let msg = msg.clone();
+            if ui.available_width() > 190. {
                 Self::status_item(ui, |ui| {
-                    ui.label(RichText::new(msg).size(12.0).color(t.red));
+                    ui.label(weak(l("Threads:", "Потоков:")));
+                    ui.label(val(fmt::num(s.threads_total)));
                 });
-                ui.ctx().request_repaint_after(Duration::from_secs(6));
+            }
+            if ui.available_width() < 245. {
+                if ui.available_width() > 38. {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let r = widgets::tool_button(ui, Some(Glyph::Shield), None, self.elevated, false);
+                        if self.elevated {
+                            r.on_hover_text(l("Administrator", "Администратор"));
+                        } else if r
+                            .on_hover_text(l("Restart as administrator", "Перезапустить от администратора"))
+                            .clicked()
+                        {
+                            self.apply(ui.ctx(), vec![Act::RestartAdmin]);
+                        }
+                    });
+                }
+                return;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(12.0);
@@ -660,7 +786,7 @@ impl RadonApp {
             rect,
             2.0,
             t.field,
-            egui::Stroke::new(1.0, if focused { t.accent } else { t.line }),
+            egui::Stroke::new(1.0, if focused { t.accent } else { t.ctl }),
             egui::StrokeKind::Inside,
         );
         let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(14.0, 0.0), egui::vec2(14.0, 14.0));
@@ -689,7 +815,7 @@ impl RadonApp {
         } else {
             l("Search: name, PID or path", "Поиск: имя, PID или путь")
         };
-        ui.put(
+        ui.place(
             edit_rect,
             egui::TextEdit::singleline(&mut self.search)
                 .id(self.search_id)
@@ -713,14 +839,41 @@ impl RadonApp {
                 .max_rect(inner)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
-                // The right group takes about 270 px, the left buttons about 210: the search box shrinks to fit.
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let width = (ui.available_width() - 470.0).clamp(140.0, 240.0);
-                self.search_field(ui, width);
+                let available = ui.available_width();
+                if available < 400. {
+                    self.search_field(ui, (available - 52.).max(60.));
+                    let menu = widgets::tool_button(ui, Some(Glyph::Columns), None, false, true);
+                    egui::Popup::menu(&menu).show(|ui| {
+                        ui.checkbox(&mut self.settings.tree, l("Tree", "Дерево"));
+                        if ui
+                            .button(if self.paused {
+                                l("Resume", "Продолжить")
+                            } else {
+                                l("Pause", "Пауза")
+                            })
+                            .clicked()
+                        {
+                            self.set_paused(!self.paused);
+                        }
+                        if ui.button(l("Refresh once (F5)", "Обновить один раз (F5)")).clicked() {
+                            self.collector.send(Cmd::RefreshNow);
+                            ui.close();
+                        }
+                        ui.menu_button(l("Interval", "Интервал"), |ui| self.intervals(ui));
+                        ui.menu_button(l("Columns", "Столбцы"), |ui| {
+                            procs::columns_menu(ui, &self.settings.columns, acts)
+                        });
+                    });
+                    return;
+                }
+                let compact = available < 540.;
+                let width = if compact { available - 285. } else { available - 470. };
+                self.search_field(ui, width.clamp(105., 240.));
                 if widgets::tool_button(
                     ui,
                     Some(Glyph::Processes),
-                    Some(l("Tree", "Дерево")),
+                    (!compact).then(|| l("Tree", "Дерево")),
                     self.settings.tree,
                     false,
                 )
@@ -732,7 +885,14 @@ impl RadonApp {
                 {
                     self.settings.tree = !self.settings.tree;
                 }
-                let cols = widgets::tool_button(ui, Some(Glyph::Columns), Some(l("Columns", "Столбцы")), false, true);
+                let cols = widgets::tool_button(
+                    ui,
+                    Some(Glyph::Columns),
+                    (!compact).then(|| l("Columns", "Столбцы")),
+                    false,
+                    true,
+                )
+                .on_hover_text(l("Columns", "Столбцы"));
                 egui::Popup::menu(&cols).show(|ui| procs::columns_menu(ui, &self.settings.columns, acts));
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -747,22 +907,34 @@ impl RadonApp {
                     {
                         self.set_paused(!self.paused);
                     }
+                    if self.paused
+                        && widgets::tool_button(ui, Some(Glyph::Refresh), Some("F5"), false, false)
+                            .on_hover_text(l("Refresh once", "Обновить один раз"))
+                            .clicked()
+                    {
+                        self.collector.send(Cmd::RefreshNow);
+                    }
                     let iv = self.settings.interval_ms;
                     let ivb = widgets::tool_button(ui, Some(Glyph::Refresh), Some(&interval_name(iv)), false, true)
                         .on_hover_text(l("How often to refresh", "Как часто обновлять данные"));
-                    egui::Popup::menu(&ivb).show(|ui| {
-                        for ms in [500, 1000, 2000, 5000] {
-                            ui.selectable_value(&mut self.settings.interval_ms, ms, interval_name(ms));
-                        }
-                    });
-                    if self.settings.interval_ms != iv {
-                        self.collector
-                            .send(Cmd::SetInterval(Duration::from_millis(self.settings.interval_ms)));
+                    egui::Popup::menu(&ivb).show(|ui| self.intervals(ui));
+                    if ui.available_width() > 94. {
+                        ui.label(RichText::new(l("Refresh", "Обновление")).size(12.0).color(t.weak));
                     }
-                    ui.label(RichText::new(l("Refresh", "Обновление")).size(12.0).color(t.weak));
                 });
             },
         );
+    }
+
+    fn intervals(&mut self, ui: &mut egui::Ui) {
+        let before = self.settings.interval_ms;
+        for ms in [500, 1000, 2000, 5000] {
+            ui.selectable_value(&mut self.settings.interval_ms, ms, interval_name(ms));
+        }
+        if before != self.settings.interval_ms {
+            self.collector
+                .send(Cmd::SetInterval(Duration::from_millis(self.settings.interval_ms)));
+        }
     }
 
     /// Settings page row: section name on the left (200 px), options on the right, a line below.
@@ -855,6 +1027,29 @@ impl RadonApp {
                 });
             });
 
+            Self::settings_row(ui, l("Palette", "Палитра"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 24.0;
+                    for (old, name) in [(false, l("Graphite", "Графит")), (true, "Instrument")] {
+                        if widgets::radio(ui, self.settings.instrument == old, name).clicked() {
+                            self.settings.instrument = old;
+                            theme::palette(ui.ctx(), old);
+                        }
+                    }
+                });
+            });
+            Self::settings_row(ui, l("Diagnostics", "Диагностика"), |ui| {
+                if widgets::check(
+                    ui,
+                    self.settings.diagnostics,
+                    l("Raw CPU deltas in tooltip", "Исходные дельты ЦП в подсказке"),
+                    true,
+                )
+                .clicked()
+                {
+                    self.settings.diagnostics = !self.settings.diagnostics;
+                }
+            });
             Self::settings_row(
                 ui,
                 l("Task Manager replacement", "Замена диспетчера задач"),
@@ -1022,7 +1217,7 @@ impl eframe::App for RadonApp {
         let flags = &self.collector.flags;
         if flags.minimized.swap(minimized, Ordering::Relaxed) && !minimized {
             // Nothing was sent while minimized: get fresh data right away.
-            self.collector.send(Cmd::RefreshNow);
+            self.collector.send(Cmd::Restore);
         }
         let net_tab = self.section == Section::Processes && self.selected.is_some() && self.det_tab == Tab::Network;
         let net_col = self.section == Section::Processes && self.settings.columns.contains(&Col::Net);
@@ -1032,7 +1227,19 @@ impl eframe::App for RadonApp {
             let c = ctx.clone();
             self.dns = Some(radon_core::net::Resolver::new(Arc::new(move || c.request_repaint())));
         }
-        self.keyboard(&ctx);
+        // A newer regular snapshot may already show that the root is gone.
+        if self
+            .confirm
+            .as_ref()
+            .is_some_and(|c| self.snap.get(c.root().0).is_none_or(|p| p.key() != c.root()))
+        {
+            self.confirm = None;
+            self.toast(crate::i18n::core(actions::STALE_PROCESS));
+        }
+        self.finish_check();
+        if self.confirm.is_none() && self.settings_warning.is_none() && self.shot.is_none() {
+            self.keyboard(&ctx);
+        }
 
         let t = theme::t(ui);
         egui::Panel::left("nav")
@@ -1054,7 +1261,7 @@ impl eframe::App for RadonApp {
                 egui::Panel::right("details")
                     .resizable(true)
                     .default_size(size::DETAILS)
-                    .size_range(280.0..=760.0)
+                    .size_range(280.0..=(ui.available_width() - 156.).clamp(280., 760.))
                     .frame(egui::Frame::new().fill(t.panel))
                     .show(ui, |ui| {
                         details_ui::show(
@@ -1082,16 +1289,25 @@ impl eframe::App for RadonApp {
                     } else {
                         let snap = self.snap.clone();
                         let scroll = self.scroll_to.take();
-                        self.view.show(
-                            ui,
-                            &snap,
-                            &self.settings,
-                            &self.search,
-                            self.selected,
-                            scroll,
-                            &mut self.icons,
-                            &mut acts,
-                        );
+                        egui::ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
+                            let width = self
+                                .settings
+                                .columns
+                                .iter()
+                                .map(|c| self.settings.widths.get(c).copied().unwrap_or_else(|| c.width()) + 16.)
+                                .sum::<f32>();
+                            ui.set_min_width(width + 18.);
+                            self.view.show(
+                                ui,
+                                &snap,
+                                &self.settings,
+                                &self.search,
+                                self.selected,
+                                scroll,
+                                &mut self.icons,
+                                &mut acts,
+                            );
+                        });
                     }
                 });
         } else if self.section == Section::Settings {
@@ -1106,11 +1322,16 @@ impl eframe::App for RadonApp {
             let mut go = None;
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(t.bg))
-                .show(ui, |ui| go = self.apps.show(ui, &snap, &mut self.icons));
-            if let Some(crate::apps_ui::AppsAction::GoToProcess(pid)) = go
+                .show(ui, |ui| {
+                    go = self.apps.show(ui, &snap, &mut self.icons, self.confirm.is_some())
+                });
+            if let Some(crate::apps_ui::AppsAction::EndTree(name, targets)) = go {
+                self.confirm = Some(Confirm::new(name, true, true, targets));
+            } else if let Some(crate::apps_ui::AppsAction::GoToProcess(pid)) = go
                 && let Some(k) = self.snap.get(pid).map(|p| p.key())
             {
                 self.section = Section::Processes;
+                self.view.rebuild(&self.snap, &self.settings, &self.search);
                 self.select(k);
                 self.scroll_to = self.view.row_of(&self.snap, k);
             }
@@ -1125,6 +1346,7 @@ impl eframe::App for RadonApp {
                 && let Some(k) = self.snap.get(pid).map(|p| p.key())
             {
                 self.section = Section::Processes;
+                self.view.rebuild(&self.snap, &self.settings, &self.search);
                 self.select(k);
                 self.scroll_to = self.view.row_of(&self.snap, k);
             }
@@ -1161,16 +1383,24 @@ impl eframe::App for RadonApp {
             let m = egui::Modal::new(egui::Id::unique("confirm")).show(&ctx, |ui| {
                 ui.set_max_width(420.0);
                 let title = if c.tree {
-                    lf!("End “{}” and all its child processes ({})?", "Завершить «{}» и все дочерние процессы ({})?", c.name, c.count)
+                    lf!("End “{}” and all its child processes ({})?", "Завершить «{}» и все дочерние процессы ({})?", c.name, c.targets.len())
                 } else {
                     lf!("End “{}”?", "Завершить «{}»?", c.name)
                 };
                 ui.label(RichText::new(title).font(theme::semibold(13.5)));
                 ui.add_space(6.0);
-                if c.critical {
+                if c.changed {
+                    ui.colored_label(theme::warn(ui),l("⚠ The process tree changed. Review it again.","⚠ Состав дерева изменился. Проверьте список ещё раз."));
+                }
+                if c.tree {
+                    egui::ScrollArea::vertical().max_height(160.).show(ui,|ui|{
+                        for ((pid,_),name) in &c.targets {ui.label(format!("{name} · PID {pid}"));}
+                    });
+                }
+                if c.targets.iter().any(|((pid,_),name)| *pid<=4 || actions::is_critical(name)) {
                     ui.label(
                         RichText::new(
-                            l("This is a critical Windows process. Ending it causes a blue screen and a restart; unsaved work will be lost.", "Это критический процесс Windows. Его завершение вызовет синий экран и перезагрузку, несохранённые данные пропадут."),
+                            l("⚠ This is a critical Windows process. Ending it causes a blue screen and a restart; unsaved work will be lost.", "⚠ Это критический процесс Windows. Его завершение вызовет синий экран и перезагрузку, несохранённые данные пропадут."),
                         )
                         .color(theme::bad(ui)),
                     );
@@ -1179,7 +1409,9 @@ impl eframe::App for RadonApp {
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if widgets::tool_button(ui, None, Some(l("End", "Завершить")), true, false).clicked() {
+                    if c.checking.is_some() {
+                        ui.label(l("Checking…","Проверка…"));
+                    } else if widgets::tool_button(ui, None, Some(l("End", "Завершить")), true, false).clicked() {
                         decision = Some(true);
                     }
                     if widgets::tool_button(ui, None, Some(l("Cancel", "Отмена")), false, false).clicked() {
@@ -1191,9 +1423,12 @@ impl eframe::App for RadonApp {
                 decision = Some(false);
             }
             if let Some(yes) = decision {
-                let c = self.confirm.take().unwrap();
                 if yes {
-                    self.do_kill(&c);
+                    let (reply, rx) = std::sync::mpsc::channel();
+                    self.collector.send(Cmd::CheckTargets { apps: c.apps, reply });
+                    self.confirm.as_mut().unwrap().checking = Some(rx);
+                } else {
+                    self.confirm = None;
                 }
             }
         }
@@ -1209,10 +1444,38 @@ impl eframe::App for RadonApp {
         }
 
         // Save at most once a second: while a column is being resized, the settings change every frame.
-        if self.settings != self.saved {
+        if let Some(msg) = &self.settings_warning {
+            let m = egui::Modal::new(egui::Id::unique("settings-error")).show(&ctx, |ui| {
+                ui.set_max_width(440.);
+                ui.colored_label(theme::bad(ui), l("⚠ Settings error", "⚠ Ошибка настроек"));
+                ui.label(msg);
+                if self.failed_save.is_some() && ui.button(l("Retry", "Повторить")).clicked() {
+                    self.failed_save = None;
+                    return true;
+                }
+                ui.button("OK").clicked()
+            });
+            if m.inner || m.should_close() {
+                self.settings_warning = None;
+            }
+        }
+        if self.failed_save.as_ref() != Some(&self.settings) {
+            self.failed_save = None;
+        }
+        if self.settings != self.saved && self.failed_save.is_none() {
             if self.last_save.elapsed() >= Duration::from_secs(1) {
-                settings::save(&self.settings);
-                self.saved = self.settings.clone();
+                match settings::save(&self.settings) {
+                    Ok(()) => self.saved = self.settings.clone(),
+                    Err(e) => {
+                        self.failed_save = Some(self.settings.clone());
+                        self.settings_warning = Some(lf!(
+                            "Could not save settings. {}",
+                            "Не удалось сохранить настройки. {}",
+                            e
+                        ));
+                        ctx.request_repaint();
+                    }
+                }
                 self.last_save = Instant::now();
             } else {
                 ctx.request_repaint_after(Duration::from_secs(1));
@@ -1221,8 +1484,21 @@ impl eframe::App for RadonApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.settings != self.saved {
-            settings::save(&self.settings);
+        if self.shot.is_none()
+            && self.settings != self.saved
+            && self.failed_save.is_none()
+            && let Err(e) = settings::save(&self.settings)
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW};
+            use windows::core::{PCWSTR, w};
+            let msg = radon_core::util::wide(&lf!(
+                "Could not save settings. {}",
+                "Не удалось сохранить настройки. {}",
+                e
+            ));
+            unsafe {
+                MessageBoxW(None, PCWSTR(msg.as_ptr()), w!("Radon"), MB_ICONWARNING);
+            }
         }
     }
 }

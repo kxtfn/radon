@@ -41,7 +41,7 @@ fn main() -> eframe::Result {
     };
     install_panic_log();
 
-    let settings = settings::load();
+    let (settings, warning) = settings::load();
     i18n::set(settings.language);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -66,7 +66,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         app::TITLE,
         options,
-        Box::new(|cc| Ok(Box::new(app::RadonApp::new(cc, settings)))),
+        Box::new(|cc| Ok(Box::new(app::RadonApp::new(cc, settings, warning)))),
     )
 }
 

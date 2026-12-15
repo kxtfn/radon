@@ -1,7 +1,10 @@
 //! Settings in %APPDATA%\Radon\settings.json.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +32,8 @@ pub struct Settings {
     pub sort: Col,
     pub sort_desc: bool,
     pub theme: Theme,
+    pub instrument: bool,
+    pub diagnostics: bool,
     /// Column widths set by the user
     pub widths: HashMap<Col, f32>,
     /// Resolve host names from IPs (reverse DNS). Radon's only network request.
@@ -49,6 +54,8 @@ impl Default for Settings {
             sort: Col::Memory,
             sort_desc: true,
             theme: Theme::System,
+            instrument: true,
+            diagnostics: false,
             widths: HashMap::new(),
             reverse_dns: true,
             language: Language::English,
@@ -56,34 +63,26 @@ impl Default for Settings {
     }
 }
 
-fn path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Radon").join("settings.json"))
+fn path() -> io::Result<PathBuf> {
+    std::env::var_os("APPDATA")
+        .filter(|p| !p.is_empty())
+        .map(|a| PathBuf::from(a).join("Radon").join("settings.json"))
+        .ok_or_else(|| io::Error::other("APPDATA"))
 }
 
-pub fn load() -> Settings {
-    let mut s: Settings = path()
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    let migrate = s.version < VERSION;
+fn normalize(s: &mut Settings) {
     if s.version < 2 {
-        // v2: new default columns (no PID and publisher, with GPU).
         s.columns = Col::DEFAULT.to_vec();
-        s.widths.clear();
     }
     if s.version < 4 {
-        // v3: before this version widths were saved with cell padding and grew on every start;
-        // v4: the "Instrument" design with different column widths.
         s.widths.clear();
     }
     s.version = VERSION;
-    if migrate {
-        save(&s);
-    }
+    let mut seen = std::collections::HashSet::new();
+    s.columns.retain(|c| seen.insert(*c));
     if !s.columns.contains(&Col::Name) {
         s.columns.insert(0, Col::Name);
     }
-    // Sorting by a hidden column looks like "unsorted": fall back to Memory.
     if !s.columns.contains(&s.sort) {
         s.sort = if s.columns.contains(&Col::Memory) {
             Col::Memory
@@ -92,15 +91,182 @@ pub fn load() -> Settings {
         };
         s.sort_desc = s.sort.default_desc();
     }
-    s
+    if !matches!(s.interval_ms, 500 | 1000 | 2000 | 5000) {
+        s.interval_ms = 1000;
+    }
+    s.widths.retain(|_, w| w.is_finite() && *w > 0.);
 }
 
-pub fn save(s: &Settings) {
-    let Some(p) = path() else { return };
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
+fn read(p: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(p) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
-    if let Ok(json) = serde_json::to_vec_pretty(s) {
-        let _ = std::fs::write(p, json);
+}
+
+// Never replace a different backup. Re-use an identical one on the next save.
+fn backup(p: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    for n in 0u32.. {
+        let copy = p.with_extension(format!("corrupt-{n}.json"));
+        match fs::File::create_new(&copy) {
+            Ok(mut f) => {
+                f.write_all(bytes)?;
+                f.sync_all()?;
+                return Ok(copy);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if fs::read(&copy)? == bytes {
+                    return Ok(copy);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("settings backup"))
+}
+
+pub fn load() -> (Settings, Option<String>) {
+    match path().and_then(|p| load_at(&p, !crate::shot::Shot::enabled())) {
+        Ok(v) => v,
+        Err(e) => (Settings::default(), Some(e.to_string())),
+    }
+}
+
+fn load_at(p: &Path, writable: bool) -> io::Result<(Settings, Option<String>)> {
+    let Some(bytes) = read(p)? else {
+        return Ok((Settings::default(), None));
+    };
+    let mut s = match serde_json::from_slice::<Settings>(&bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            let copy = if writable {
+                backup(p, &bytes)?.display().to_string()
+            } else {
+                String::new()
+            };
+            return Ok((Settings::default(), Some(format!("{e} · {copy}"))));
+        }
+    };
+    let old = s.clone();
+    normalize(&mut s);
+    let warning = if writable && s != old {
+        save_at(p, &s).err().map(|e| e.to_string())
+    } else {
+        None
+    };
+    Ok((s, warning))
+}
+
+pub fn save(s: &Settings) -> io::Result<()> {
+    save_at(&path()?, s)
+}
+
+fn save_at(p: &Path, s: &Settings) -> io::Result<()> {
+    let json = serde_json::to_vec_pretty(s)?;
+    if let Some(b) = read(p)?
+        && serde_json::from_slice::<Settings>(&b).is_err()
+    {
+        backup(p, &b)?;
+    }
+    atomic_write(p, |f| f.write_all(&json), replace)
+}
+
+fn atomic_write(
+    p: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    commit: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    static ID: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = p.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let (temp, mut f) = loop {
+        let temp = p.with_extension(format!(
+            "{}.{}.tmp",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::File::create_new(&temp) {
+            Ok(f) => break (temp, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = write(&mut f).and_then(|_| f.sync_all());
+    drop(f);
+    let result = result.and_then(|_| commit(&temp, p));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+fn replace(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    use windows::core::PCWSTR;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (a, b) = (wide(src), wide(dst));
+    unsafe {
+        MoveFileExW(
+            PCWSTR(a.as_ptr()),
+            PCWSTR(b.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(io::Error::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn settings_survive_failures_and_migration() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "radon-{}-{}",
+            std::process::id(),
+            radon_core::util::now_filetime()
+        ));
+        let p = dir.join("settings.json");
+        let s = Settings {
+            language: Language::Russian,
+            theme: Theme::Dark,
+            widths: HashMap::from([(Col::Name, 235.)]),
+            ..Default::default()
+        };
+        save_at(&p, &s)?;
+        assert_eq!(load_at(&p, true)?, (s.clone(), None));
+        let old = fs::read(&p)?;
+        assert!(
+            atomic_write(
+                &p,
+                |f| {
+                    f.write_all(b"partial")?;
+                    Err(io::ErrorKind::PermissionDenied.into())
+                },
+                replace
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&p)?, old);
+        assert!(atomic_write(&p, |f| f.write_all(b"{}"), |_, _| Err(io::Error::other("interrupted"))).is_err());
+        assert_eq!(fs::read(&p)?, old);
+        assert_eq!(fs::read_dir(&dir)?.count(), 1);
+        let broken = b"{invalid";
+        fs::write(&p, broken)?;
+        assert!(load_at(&p, true)?.1.is_some());
+        save_at(&p, &s)?;
+        let backup = p.with_extension("corrupt-0.json");
+        assert_eq!(fs::read(&backup)?, broken);
+        fs::write(&p, br#"{"version":3,"columns":["Pid","Pid"],"sort":"Cpu"}"#)?;
+        let (migrated, err) = load_at(&p, true)?;
+        assert!(err.is_none());
+        assert_eq!(migrated.columns, vec![Col::Name, Col::Pid]);
+        assert_eq!(migrated.sort, Col::Name);
+        assert_eq!(serde_json::from_slice::<Settings>(&fs::read(&p)?)?, migrated);
+        fs::remove_file(backup)?;
+        fs::remove_file(p)?;
+        fs::remove_dir(dir)
     }
 }

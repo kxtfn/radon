@@ -44,6 +44,7 @@ pub fn core(s: &str) -> String {
         return s.to_string();
     }
     let ru = match s {
+        radon_core::actions::STALE_PROCESS => "Процесс завершился или сменился. Обновите список",
         "Closed" => "Закрыто",
         "Listening" => "Ожидает подключений",
         "Connecting" => "Подключается",

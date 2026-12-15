@@ -535,6 +535,7 @@ impl StartupPage {
     }
 
     fn table(&mut self, ui: &mut egui::Ui, icons: &mut Icons) {
+        let mark = crate::widgets::row_marker(ui);
         let mut tb = TableBuilder::new(ui)
             .id_salt("startup-table")
             .striped(false)
@@ -633,6 +634,7 @@ impl StartupPage {
                 }
                 row.col(|_| {});
                 let resp = row.response();
+                mark(&resp, sel);
                 if resp.clicked() || resp.secondary_clicked() {
                     select = Some((e.kind, e.id.clone()));
                 }

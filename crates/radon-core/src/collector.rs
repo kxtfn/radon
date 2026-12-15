@@ -1,8 +1,9 @@
 //! Background data collection. Takes a snapshot every interval and sends it to the UI.
 //! The UI never waits for data: it draws the latest snapshot it received.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -22,6 +23,8 @@ pub struct Proc {
     pub raw: RawProc,
     /// CPU usage, % of all logical processors
     pub cpu: f32,
+    /// User + kernel time in 100 ns units. None until this identity has two samples.
+    pub cpu_delta: Option<u64>,
     /// Read + write, bytes/s
     pub io_rate: u64,
     /// GPU usage, % (maximum across engines)
@@ -80,6 +83,12 @@ pub struct Exited {
 #[derive(Debug, Default)]
 pub struct Snapshot {
     pub seq: u64,
+    pub manual_seq: u64,
+    pub sampled_at: i64,
+    pub elapsed: Duration,
+    pub system_delta: Option<(u64, u64, u64)>,
+    pub history_key: Option<(u32, i64)>,
+    pub history: VecDeque<(u64, u64)>,
     pub procs: Vec<Proc>,
     pub index: HashMap<u32, usize>,
     pub cpu_total: f32,
@@ -98,6 +107,17 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn timestamp(&self) -> String {
+        crate::util::filetime_to_local(self.sampled_at)
+            .map(|t| {
+                format!(
+                    "{:02}:{:02}:{:02}.{:03}",
+                    t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+                )
+            })
+            .unwrap_or_else(|| "—".into())
+    }
+
     pub fn get(&self, pid: u32) -> Option<&Proc> {
         self.index.get(&pid).map(|&i| &self.procs[i])
     }
@@ -119,10 +139,17 @@ impl Snapshot {
     }
 }
 
+pub type Targets = (Snapshot, Option<crate::apps::AppList>);
+
 pub enum Cmd {
     SetInterval(Duration),
     SetPaused(bool),
     RefreshNow,
+    Restore,
+    AfterAction,
+    Watch(Option<(u32, i64)>),
+    Stop,
+    CheckTargets { apps: bool, reply: Sender<Option<Targets>> },
 }
 
 /// Flags the UI sets without messages: read on every tick.
@@ -136,43 +163,91 @@ pub struct Flags {
     pub want_conns: AtomicBool,
 }
 
+pub const HISTORY_LEN: usize = 60;
+type Latest = Arc<Mutex<Option<Arc<Snapshot>>>>;
+
+pub struct Snapshots {
+    latest: Latest,
+    ready: Receiver<()>,
+}
+impl Snapshots {
+    pub fn recv(&self) -> Result<Arc<Snapshot>, std::sync::mpsc::RecvError> {
+        loop {
+            self.ready.recv()?;
+            if let Some(s) = self.latest.lock().unwrap().take() {
+                return Ok(s);
+            }
+        }
+    }
+}
+
 pub struct Collector {
     tx: Sender<Cmd>,
-    pub rx: Receiver<Arc<Snapshot>>,
+    pub rx: Snapshots,
+    worker: Option<std::thread::JoinHandle<()>>,
     pub flags: Arc<Flags>,
 }
 
 impl Collector {
     pub fn spawn(interval: Duration, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, cmd_rx) = channel();
-        let (snap_tx, rx) = channel();
+        let latest = Latest::default();
+        let snap_tx = latest.clone();
+        let (wake, ready) = std::sync::mpsc::sync_channel(1);
         let flags = Arc::new(Flags::default());
         let flags2 = flags.clone();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("radon-collector".into())
             .spawn(move || {
                 let mut state = State::new(interval);
                 // A panic inside a tick must not kill collection: start over.
                 loop {
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        state.run(&cmd_rx, &snap_tx, &flags2, &*notify)
+                        state.run(&cmd_rx, &snap_tx, &flags2, &|| {
+                            let _ = wake.try_send(());
+                            notify();
+                        })
                     }));
                     match r {
                         Ok(()) => break, // channel closed: the application is exiting
                         Err(_) => {
-                            let iv = state.interval;
-                            state = State::new(iv);
+                            state = State {
+                                paused: state.paused,
+                                seq: state.seq,
+                                manual_seq: state.manual_seq,
+                                history_key: state.history_key,
+                                ..State::new(state.interval)
+                            };
                             std::thread::sleep(Duration::from_millis(500));
                         }
                     }
                 }
             })
             .expect("collector thread");
-        Self { tx, rx, flags }
+        Self {
+            tx,
+            rx: Snapshots { latest, ready },
+            worker: Some(worker),
+            flags,
+        }
+    }
+
+    pub fn take_latest(&self) -> Option<Arc<Snapshot>> {
+        self.rx.latest.lock().unwrap().take()
     }
 
     pub fn send(&self, cmd: Cmd) {
         let _ = self.tx.send(cmd);
+    }
+}
+
+impl Drop for Collector {
+    fn drop(&mut self) {
+        // Wait for Traffic::drop to stop our ETW session before Windows exits.
+        self.send(Cmd::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -187,6 +262,9 @@ struct State {
     paused: bool,
     query: ProcQuery,
     seq: u64,
+    manual_seq: u64,
+    history_key: Option<(u32, i64)>,
+    history: VecDeque<(u64, u64)>,
     last_at: Option<Instant>,
     prev: HashMap<u32, Prev>,
     infos: HashMap<(u32, i64), Arc<StaticInfo>>,
@@ -200,7 +278,7 @@ struct State {
     elevated: bool,
     traffic: Option<crate::net::Traffic>,
     traffic_error: Option<(String, Instant)>,
-    net_prev: HashMap<u32, (u64, u64)>,
+    net_prev: HashMap<(u32, i64), (u64, u64)>,
 }
 
 impl State {
@@ -210,6 +288,9 @@ impl State {
             paused: false,
             query: ProcQuery::default(),
             seq: 0,
+            manual_seq: 0,
+            history_key: None,
+            history: VecDeque::new(),
             last_at: None,
             prev: HashMap::new(),
             infos: HashMap::new(),
@@ -229,11 +310,19 @@ impl State {
         }
     }
 
-    fn run(&mut self, cmd_rx: &Receiver<Cmd>, tx: &Sender<Arc<Snapshot>>, flags: &Flags, notify: &dyn Fn()) {
+    fn run(&mut self, cmd_rx: &Receiver<Cmd>, tx: &Latest, flags: &Flags, notify: &dyn Fn()) {
         let mut next = Instant::now();
         loop {
             let wait = next.saturating_duration_since(Instant::now());
-            match cmd_rx.recv_timeout(wait) {
+            let manual = match cmd_rx.recv_timeout(wait) {
+                Ok(Cmd::Stop) => return,
+                Ok(Cmd::Watch(k)) => {
+                    if k != self.history_key {
+                        self.history.clear();
+                        self.history_key = k;
+                    }
+                    continue;
+                }
                 Ok(Cmd::SetInterval(d)) => {
                     self.interval = d;
                     next = Instant::now().min(next);
@@ -241,23 +330,60 @@ impl State {
                 }
                 Ok(Cmd::SetPaused(p)) => {
                     self.paused = p;
+                    if !p {
+                        next = Instant::now();
+                    }
                     continue;
                 }
-                Ok(Cmd::RefreshNow) => {}
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-            let is_min = flags.minimized.load(Ordering::Relaxed);
-            if !self.paused
-                && let Some(snap) = self.tick(flags)
-                // A minimized window does not draw, so nobody would take the snapshot out of
-                // the channel and they would pile up. Keep ticking (CPU deltas stay correct),
-                // but send nothing; the UI asks for a fresh one when it is restored.
-                && !is_min
-            {
-                if tx.send(Arc::new(snap)).is_err() {
-                    return;
+                Ok(Cmd::CheckTargets { apps, reply }) => {
+                    // Independent of the timer and pause. Do not disturb rate baselines.
+                    let targets = self.query.query().ok().map(|rows| {
+                        let mut snap = Snapshot::default();
+                        for raw in rows {
+                            let info = self.infos.get(&(raw.pid, raw.create_time)).cloned().unwrap_or_else(|| {
+                                if apps {
+                                    Arc::new(procinfo::resolve(raw.pid))
+                                } else {
+                                    Arc::default()
+                                }
+                            });
+                            snap.index.insert(raw.pid, snap.procs.len());
+                            snap.procs.push(Proc {
+                                raw,
+                                info,
+                                cpu: 0.,
+                                cpu_delta: None,
+                                gpu: 0.,
+                                io_rate: 0,
+                                net: None,
+                            });
+                        }
+                        (snap, apps.then(crate::apps::enumerate))
+                    });
+                    let _ = reply.send(targets);
+                    notify();
+                    continue;
                 }
+                Ok(Cmd::RefreshNow) => true,
+                Ok(Cmd::AfterAction) => false,
+                Ok(Cmd::Restore) | Err(RecvTimeoutError::Timeout) => {
+                    if self.paused {
+                        next = Instant::now() + self.interval;
+                        continue;
+                    }
+                    false
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            let is_min = flags.minimized.load(Ordering::Relaxed);
+            if let Some(mut snap) = self.tick(flags)
+                && (!is_min || manual || self.paused)
+            {
+                if manual {
+                    self.manual_seq += 1;
+                }
+                snap.manual_seq = self.manual_seq;
+                *tx.lock().unwrap() = Some(Arc::new(snap));
                 notify();
             }
             let iv = if is_min {
@@ -271,6 +397,7 @@ impl State {
 
     fn tick(&mut self, flags: &Flags) -> Option<Snapshot> {
         let now = Instant::now();
+        let sampled_at = crate::util::now_filetime();
         let raws = self.query.query().ok()?;
         let elapsed = self.last_at.map(|t| now.duration_since(t)).unwrap_or_default();
         self.last_at = Some(now);
@@ -302,16 +429,13 @@ impl State {
         for raw in raws {
             let key = (raw.pid, raw.create_time);
             let io = raw.read_bytes + raw.write_bytes;
-            let (cpu, io_rate) = match self.prev.get(&raw.pid) {
-                Some(p) if p.create_time == raw.create_time && budget > 0.0 => (
-                    ((raw.cpu_time.saturating_sub(p.cpu_time)) as f64 / budget * 100.0).clamp(0.0, 100.0) as f32,
-                    if secs > 0.0 {
-                        (io.saturating_sub(p.io) as f64 / secs) as u64
-                    } else {
-                        0
-                    },
-                ),
-                _ => (0.0, 0),
+            let (cpu, cpu_delta, io_rate) = match self.prev.get(&raw.pid) {
+                Some(p) if p.create_time == raw.create_time && budget > 0.0 => {
+                    let delta = raw.cpu_time.saturating_sub(p.cpu_time);
+                    let cpu = (delta as f64 / budget * 100.).clamp(0., 100.) as f32;
+                    (cpu, Some(delta), (io.saturating_sub(p.io) as f64 / secs) as u64)
+                }
+                _ => (0.0, None, 0),
             };
             next_prev.insert(
                 raw.pid,
@@ -335,21 +459,30 @@ impl State {
                 .as_ref()
                 .and_then(|g| g.by_pid.get(&raw.pid).copied())
                 .unwrap_or(0.0);
-            let net = net_totals.as_ref().map(|t| {
+            let net = net_totals.as_ref().and_then(|t| {
                 let (sent, received) = t.get(&raw.pid).copied().unwrap_or_default();
-                let (ps, pr) = self.net_prev.get(&raw.pid).copied().unwrap_or((sent, received));
-                net_next.insert(raw.pid, (sent, received));
+                net_next.insert(key, (sent, received));
+                let (ps, pr) = self.net_prev.get(&key).copied()?;
                 let per_s = |d: u64| if secs > 0.0 { (d as f64 / secs) as u64 } else { 0 };
-                NetStat {
+                Some(NetStat {
                     send_rate: per_s(sent.saturating_sub(ps)),
                     recv_rate: per_s(received.saturating_sub(pr)),
                     sent,
                     received,
-                }
+                })
             });
+            if self.history_key == Some(key)
+                && let Some(n) = net
+            {
+                if self.history.len() >= HISTORY_LEN {
+                    self.history.pop_front();
+                }
+                self.history.push_back((n.send_rate, n.recv_rate));
+            }
             procs.push(Proc {
                 raw,
                 cpu,
+                cpu_delta,
                 io_rate,
                 gpu,
                 net,
@@ -385,11 +518,22 @@ impl State {
         let index = procs.iter().enumerate().map(|(i, p)| (p.raw.pid, i)).collect();
         let (mem_total, mem_used) = memory();
         self.seq += 1;
+        let system_delta = self.system_delta();
+        let cpu_total = system_delta.map_or(0., |(idle, kernel, user)| {
+            (100. * (1. - idle as f64 / (kernel + user) as f64)).clamp(0., 100.) as f32
+        });
         Some(Snapshot {
+            manual_seq: self.manual_seq,
+            sampled_at,
+            elapsed,
+            system_delta,
+            cpu_total,
+            history: self.history.clone(),
+            history_key: self.history_key,
             seq: self.seq,
             procs,
             index,
-            cpu_total: self.system_cpu(),
+
             mem_total,
             mem_used,
             ncpu: self.ncpu,
@@ -435,26 +579,16 @@ impl State {
         NetStatus::Running
     }
 
-    fn system_cpu(&mut self) -> f32 {
+    fn system_delta(&mut self) -> Option<(u64, u64, u64)> {
         let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
         if unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.is_err() {
-            return 0.0;
+            self.sys_prev = None;
+            return None;
         }
         let cur = (ft_to_u64(&idle), ft_to_u64(&kernel), ft_to_u64(&user));
-        let r = match self.sys_prev {
-            Some((i0, k0, u0)) => {
-                let total = (cur.1 - k0) + (cur.2 - u0); // kernel includes idle
-                let idle = cur.0 - i0;
-                if total == 0 {
-                    0.0
-                } else {
-                    (100.0 * (1.0 - idle as f64 / total as f64)).clamp(0.0, 100.0) as f32
-                }
-            }
-            None => 0.0,
-        };
-        self.sys_prev = Some(cur);
-        r
+        let (i, k, u) = self.sys_prev.replace(cur)?;
+        let delta = (cur.0.checked_sub(i)?, cur.1.checked_sub(k)?, cur.2.checked_sub(u)?);
+        (delta.1 + delta.2 > 0).then_some(delta)
     }
 }
 

@@ -14,7 +14,7 @@ use crate::icons_ui::Icons;
 use crate::widgets::Scale;
 use crate::{fmt, theme};
 
-pub type Key = (u32, i64);
+pub type Key = radon_core::actions::ProcessKey;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Col {
@@ -113,8 +113,8 @@ impl Col {
     pub fn width(self) -> f32 {
         match self {
             // Widths without cell padding (8 px on each side): the mockup has 88 / 98 / 98 / 118 / 106 with padding.
-            Col::Name => 200.0,
-            Col::Status => 72.0,
+            Col::Name => 176.0,
+            Col::Status => 108.0,
             Col::Cpu | Col::Gpu => 82.0,
             Col::Memory => 102.0,
             Col::Disk => 90.0,
@@ -166,6 +166,7 @@ struct Row {
 /// Load totals for a tree branch (the process + all descendants).
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Totals {
+    sampled: bool,
     cpu: f32,
     gpu: f32,
     mem: u64,
@@ -178,6 +179,7 @@ struct Totals {
 impl Totals {
     fn own(p: &Proc) -> Self {
         Totals {
+            sampled: p.cpu_delta.is_some(),
             cpu: p.cpu,
             gpu: p.gpu,
             mem: p.raw.private_ws,
@@ -189,6 +191,7 @@ impl Totals {
     }
 
     fn add(&mut self, o: &Totals) {
+        self.sampled |= o.sampled;
         self.cpu += o.cpu;
         self.gpu += o.gpu;
         self.mem += o.mem;
@@ -243,8 +246,8 @@ pub enum Act {
     Select(Key),
     Kill(Key),
     KillTree(Key),
-    Suspend(u32, bool),
-    Priority(u32, u32),
+    Suspend(Key, bool),
+    Priority(Key, u32),
     OpenLocation(String),
     Properties(String),
     Copy(String),
@@ -268,7 +271,7 @@ impl ProcView {
     }
 
     /// Recomputes the row order only when something changed.
-    fn rebuild(&mut self, snap: &Snapshot, s: &crate::settings::Settings, search: &str) {
+    pub(crate) fn rebuild(&mut self, snap: &Snapshot, s: &crate::settings::Settings, search: &str) {
         let key = ViewKey {
             seq: snap.seq,
             search: search.to_string(),
@@ -358,10 +361,16 @@ impl ProcView {
     }
 
     pub fn row_of(&self, snap: &Snapshot, k: Key) -> Option<usize> {
+        if self.key.as_ref()?.seq != snap.seq {
+            return None;
+        }
         self.rows.iter().position(|r| snap.procs[r.idx].key() == k)
     }
 
     pub fn key_at(&self, snap: &Snapshot, row: usize) -> Option<Key> {
+        if self.key.as_ref()?.seq != snap.seq {
+            return None;
+        }
         self.rows.get(row).map(|r| snap.procs[r.idx].key())
     }
 
@@ -394,6 +403,7 @@ impl ProcView {
         let tree = s.tree && search.trim().is_empty();
         // egui stores width state by column index, so the table id depends on the order:
         // after a move the widths come from the settings instead of "sliding" to the neighbours.
+        let mark = crate::widgets::row_marker(ui);
         let mut tb = TableBuilder::new(ui)
             .id_salt(("procs", &cols))
             .striped(false)
@@ -448,7 +458,26 @@ impl ProcView {
                         t.weak
                     };
                     header_label(ui, inner, c, sorted.then_some(s.sort_desc), color);
-                    if let Some(hint) = c.hint() {
+                    crate::widgets::focus(ui.painter(), t, &r);
+                    if c == Col::Cpu {
+                        r = r.on_hover_ui(|ui| cpu_hint(ui, snap, selected, s.diagnostics));
+                    } else if c == Col::Net {
+                        r = r.on_hover_ui(|ui| {
+                            use radon_core::collector::NetStatus;
+                            match &snap.net_status {
+                                NetStatus::NeedAdmin => ui.label(l(
+                                    "⚠ ETW requires administrator rights",
+                                    "⚠ Для ETW нужны права администратора",
+                                )),
+                                NetStatus::Error(e) => ui.label(format!("⚠ ETW · {}", crate::i18n::core(e))),
+                                NetStatus::Off => ui.label(l("Waiting for ETW", "Ожидание запуска ETW")),
+                                NetStatus::Running => ui.label(l(
+                                    "Send + receive via ETW. Two samples are required.",
+                                    "Отправка + приём через ETW. Требуется два замера.",
+                                )),
+                            };
+                        });
+                    } else if let Some(hint) = c.hint() {
                         r = r.on_hover_text(hint);
                     }
                     if r.clicked() {
@@ -477,23 +506,12 @@ impl ProcView {
                 row.set_selected(sel);
                 for &c in cols.iter() {
                     row.col(|ui| {
-                        cell(
-                            ui,
-                            c,
-                            p,
-                            r,
-                            tree,
-                            sel,
-                            &lead,
-                            snap.mem_total,
-                            &self.collapsed,
-                            icons,
-                            acts,
-                        );
+                        cell(ui, c, p, r, tree, sel, &lead, snap, &self.collapsed, icons, acts);
                     });
                 }
                 row.col(|_| {});
                 let resp = row.response();
+                mark(&resp, sel);
                 if resp.clicked() || resp.secondary_clicked() {
                     acts.push(Act::Select(key));
                 }
@@ -578,6 +596,37 @@ impl ProcView {
 /// whose middle is right of x, or at the end.
 fn drop_index(rects: &[(Col, egui::Rect)], x: f32) -> usize {
     rects.iter().position(|(_, r)| x < r.center().x).unwrap_or(rects.len())
+}
+
+pub fn cpu_hint(ui: &mut egui::Ui, s: &Snapshot, selected: Option<Key>, diagnostics: bool) {
+    ui.label(l("Process CPU = 100 × Δ(kernel + user) / (elapsed time × logical processors). Tree rows include descendants.",
+        "ЦП процесса = 100 × Δ(ядро + пользователь) / (интервал × число логических процессоров). В дереве учитываются потомки."));
+    ui.label(l(
+        "System CPU = 100 × (1 − Δidle / Δ(kernel + user))",
+        "ЦП системы = 100 × (1 − Δпростоя / Δ(ядро + пользователь))",
+    ));
+    ui.label(crate::lf!(
+        "Last sample {} · interval {:.3} s · {} logical processors",
+        "Замер {} · интервал {:.3} с · логических процессоров {}",
+        s.timestamp(),
+        s.elapsed.as_secs_f64(),
+        s.ncpu
+    ));
+    if diagnostics {
+        ui.separator();
+        ui.label(l("Raw deltas (100 ns ticks)", "Исходные дельты (единица 100 нс)"));
+        if let Some((idle, kernel, user)) = s.system_delta {
+            ui.monospace(format!("Δidle {idle} · Δkernel {kernel} · Δuser {user}"));
+        } else {
+            ui.label(l("Waiting for two samples", "Ожидание двух замеров"));
+        }
+        if let Some(k) = selected
+            && let Some(p) = s.get(k.0).filter(|p| p.key() == k)
+        {
+            let delta = p.cpu_delta.as_ref().map_or_else(|| "—".into(), u64::to_string);
+            ui.monospace(format!("PID {} · ΔCPU {delta}", p.pid()));
+        }
+    }
 }
 
 fn matches(p: &Proc, q: &str) -> bool {
@@ -690,10 +739,25 @@ fn number(ui: &mut egui::Ui, text: String, scale: Scale, lv: Level, sel: bool) {
         _ if sel => t.seltext,
         Level::Zero => t.faint,
         Level::Critical => t.red,
+        Level::High => t.amber,
         _ => t.text,
     };
     // An eight-tick gauge on the left, the number on the right in monospace.
-    if inner.width() > Scale::WIDTH8 + 40.0 {
+    if matches!(lv, Level::High | Level::Critical) {
+        let r = ui.interact(inner, ui.auto_id_with("load"), Sense::hover());
+        r.on_hover_text(if lv == Level::Critical {
+            l("⚠ Critical load", "⚠ Критическая нагрузка")
+        } else {
+            l("⚠ High load", "⚠ Высокая нагрузка")
+        });
+        ui.painter().text(
+            inner.left_center(),
+            egui::Align2::LEFT_CENTER,
+            "!",
+            theme::semibold(13.),
+            color,
+        );
+    } else if inner.width() > Scale::WIDTH8 + 40.0 {
         scale.paint(ui.painter(), t, inner.left_center(), 10.0);
     }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -734,7 +798,7 @@ fn cell(
     tree: bool,
     sel: bool,
     lead: &Leaders,
-    mem_total: u64,
+    snap: &Snapshot,
     collapsed: &HashSet<Key>,
     icons: &mut Icons,
     acts: &mut Vec<Act>,
@@ -783,11 +847,17 @@ fn cell(
         Col::Pid => right_plain(ui, p.raw.pid.to_string()),
         Col::Status => {
             if p.raw.suspended {
+                ui.spacing_mut().item_spacing.x = 3.;
+                glyphs::show(ui, Glyph::Pause, 11., fg(t.amber));
                 plain(ui, l("Suspended", "Приостановлен"), fg(t.amber));
             } else {
                 plain(ui, l("Running", "Выполняется"), fg(t.weak));
             }
         }
+        Col::Cpu | Col::Disk if !r.total.map_or(p.cpu_delta.is_some(), |t| t.sampled) => {
+            crate::widgets::unavailable(ui, sel, crate::widgets::waiting_for_sample())
+        }
+        Col::Gpu if snap.gpu_total.is_none() => crate::widgets::unavailable(ui, sel, crate::widgets::gpu_unavailable()),
         Col::Cpu => {
             let v = r.total.map_or(p.cpu, |t| t.cpu);
             number(
@@ -810,7 +880,7 @@ fn cell(
         }
         Col::Memory => {
             let b = r.total.map_or(p.raw.private_ws, |t| t.mem);
-            let total = mem_total.max(1) as f32;
+            let total = snap.mem_total.max(1) as f32;
             // One tick = 128 MB.
             let filled = if b == 0 {
                 0
@@ -929,14 +999,14 @@ pub fn process_menu(ui: &mut egui::Ui, p: &Proc, acts: &mut Vec<Act>) {
         })
         .clicked()
     {
-        acts.push(Act::Suspend(p.raw.pid, susp));
+        acts.push(Act::Suspend(p.key(), susp));
         ui.close();
     }
     ui.menu_button(l("Priority", "Приоритет"), |ui| {
         let cur = priority_from_base(p.raw.base_priority);
         for &(class, name) in radon_core::actions::PRIORITIES {
             if ui.radio(cur == Some(class), crate::i18n::core(name)).clicked() {
-                acts.push(Act::Priority(p.raw.pid, class));
+                acts.push(Act::Priority(p.key(), class));
                 ui.close();
             }
         }
@@ -1022,6 +1092,7 @@ mod tests {
                 suspended: false,
             },
             cpu: 0.0,
+            cpu_delta: Some(0),
             io_rate: 0,
             gpu: 0.0,
             net: None,
@@ -1061,5 +1132,147 @@ mod tests {
         let first = v.rows[0];
         assert_eq!(s.procs[first.idx].raw.pid, 100);
         assert_eq!(first.total.map(|t| t.mem >> 20), Some(510));
+    }
+
+    #[test]
+    #[ignore = "release performance measurement"]
+    fn search_5000() {
+        let ctx = egui::Context::default();
+        theme::setup(&ctx);
+        let mut icons = Icons::new(&ctx);
+        let mut view = ProcView::default();
+        let settings = crate::settings::Settings::default();
+        let mut data = snap(
+            (1..=5000)
+                .map(|id| {
+                    let mut p = proc(id, 0, id as u64);
+                    let info = Arc::make_mut(&mut p.info);
+                    info.path = Some(format!("C:/Program Files/Программы/Тест {id}/p{id}.exe"));
+                    if id % 4 != 0 {
+                        info.version = Some(Arc::new(radon_core::fileinfo::VersionInfo {
+                            company: Some(format!("Компания {}", id % 10)),
+                            description: Some(format!("Тестовый процесс {id}")),
+                            ..Default::default()
+                        }));
+                    }
+                    p
+                })
+                .collect(),
+        );
+        data.gpu_total = Some(0.);
+        let mut times = Vec::new();
+        for i in 0..=100 {
+            if i % 10 == 0 {
+                data.seq += 1;
+            }
+            let start = std::time::Instant::now();
+            let query = [
+                "п",
+                "Про",
+                "ПРОЦЕСС",
+                "КОМПАНИЯ 3",
+                "123",
+                "p1",
+                "exe",
+                "нет совпадений",
+                "тест 5",
+                "",
+            ][i % 10];
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180., 700.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui, &data, &settings, query, None, None, &mut icons, &mut Vec::new());
+                },
+            );
+            std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
+            if i != 0 {
+                times.push(start.elapsed());
+            }
+            assert_eq!(
+                view.len(),
+                [5000, 5000, 3750, 500, 15, 1111, 5000, 0, 112, 5000][i % 10]
+            );
+        }
+        times.sort();
+        println!("5000 rows, 100 edits, median {:?}, p95 {:?}", times[49], times[94]);
+        assert!(times[94].as_millis() < 100);
+    }
+
+    #[test]
+    fn confirmation_is_bound_to_the_tree() {
+        use crate::app::Confirm;
+        let tree = |items| Confirm::processes(&snap(items), (10, 10), true);
+        let original = tree(vec![proc(10, 0, 1), proc(11, 10, 1), proc(12, 11, 1)]).unwrap();
+        let mut reused = proc(11, 10, 2);
+        reused.raw.create_time = 20;
+        for current in [
+            tree(vec![proc(10, 0, 1), reused, proc(12, 10, 1)]),
+            tree(vec![proc(10, 0, 1), proc(11, 10, 1), proc(12, 11, 1), proc(13, 10, 1)]),
+            tree(vec![proc(11, 10, 1)]),
+        ] {
+            let mut c = Confirm::new("root".into(), true, false, original.clone());
+            let missing = current.is_none();
+            let result = c.execute(current.clone(), |_| panic!("unapproved change"));
+            if missing {
+                assert!(result.is_err())
+            } else {
+                assert_eq!(result, Ok(false));
+                let mut actual = vec![];
+                assert_eq!(
+                    c.execute(current.clone(), |k| {
+                        actual.push(k);
+                        Ok(())
+                    }),
+                    Ok(true)
+                );
+                assert_eq!(actual, current.unwrap().into_iter().map(|t| t.0).collect::<Vec<_>>());
+            }
+        }
+        let mut c = Confirm::new("root".into(), true, false, original.clone());
+        let mut order = vec![];
+        assert_eq!(
+            c.execute(Some(original.clone()), |k| {
+                order.push(k.0);
+                Ok(())
+            }),
+            Ok(true)
+        );
+        assert_eq!(order, vec![12, 11, 10]);
+        assert!(
+            c.execute(Some(original), |k| if k.0 == 11 {
+                Err("denied".into())
+            } else {
+                Ok(())
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn search_during_refresh_and_pid_reuse() {
+        let mut data = snap(vec![proc(42, 0, 1)]);
+        let mut v = ProcView::default();
+        let s = crate::settings::Settings::default();
+        v.rebuild(&data, &s, "ФИР");
+        assert_eq!(v.len(), 0);
+        data.seq += 1;
+        Arc::make_mut(&mut data.procs[0].info).version = Some(Arc::new(radon_core::fileinfo::VersionInfo {
+            company: Some("Фирма".into()),
+            ..Default::default()
+        }));
+        v.rebuild(&data, &s, "ФИР");
+        assert_eq!(v.len(), 1);
+        data.seq += 1;
+        assert_eq!(v.key_at(&data, 0), None);
+        assert_eq!(v.row_of(&data, (42, 42)), None);
+        data.procs[0] = proc(42, 0, 2);
+        data.procs[0].raw.create_time = 55;
+        v.rebuild(&data, &s, "фиРм");
+        assert_eq!(v.len(), 0);
+        v.rebuild(&data, &s, "42");
+        assert_eq!(v.key_at(&data, 0), Some((42, 55)));
     }
 }

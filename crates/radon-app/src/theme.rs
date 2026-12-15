@@ -1,5 +1,4 @@
-//! The "Instrument" theme (direction 3): neutral grey with no blue tint, a dense grid,
-//! monospace numbers, muted dark teal used only for selected and active items.
+//! Graphite and the original Instrument palette.
 //! Fonts (Segoe UI, Consolas) come from the system and are not embedded in the exe.
 
 use std::sync::Arc;
@@ -52,7 +51,7 @@ const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-pub const LIGHT: Tokens = Tokens {
+const OLD_LIGHT: Tokens = Tokens {
     bg: hex(0xF7F7F5),
     panel: hex(0xE8E8E5),
     side: hex(0xDDDDD9),
@@ -75,7 +74,7 @@ pub const LIGHT: Tokens = Tokens {
     tracksel: hex(0x4D8B91),
 };
 
-pub const DARK: Tokens = Tokens {
+const OLD_DARK: Tokens = Tokens {
     bg: hex(0x2E2E2D),
     panel: hex(0x393938),
     side: hex(0x262625),
@@ -98,9 +97,64 @@ pub const DARK: Tokens = Tokens {
     tracksel: hex(0x3F868E),
 };
 
+pub const DARK: Tokens = Tokens {
+    bg: hex(0x101722),
+    panel: hex(0x182231),
+    side: hex(0x0C131D),
+    field: hex(0x0D1521),
+    btn: hex(0x223249),
+    text: hex(0xE6EDF7),
+    weak: hex(0xADBDD2),
+    faint: hex(0x91A4BD),
+    sep: hex(0x243248),
+    line: hex(0x374A63),
+    ctl: hex(0x899FBD),
+    hover: hex(0x1C3048),
+    sel: hex(0x244777),
+    seltext: hex(0xF5F9FF),
+    accent: hex(0x8BBAFF),
+    amber: hex(0xFFCA74),
+    red: hex(0xFFA1AB),
+    load: hex(0x67DACA),
+    track: hex(0x304156),
+    tracksel: hex(0x335687),
+};
+
+pub const LIGHT: Tokens = Tokens {
+    bg: hex(0xF6F8FC),
+    panel: hex(0xEAF0F8),
+    side: hex(0xE1E9F4),
+    field: hex(0xFFFFFF),
+    btn: hex(0xFDFEFF),
+    text: hex(0x162438),
+    weak: hex(0x475970),
+    faint: hex(0x586A82),
+    sep: hex(0xDCE4EF),
+    line: hex(0xB9C9DE),
+    ctl: hex(0x566D8A),
+    hover: hex(0xE5EFFD),
+    sel: hex(0xD5E6FF),
+    seltext: hex(0x102647),
+    accent: hex(0x204EAD),
+    amber: hex(0x7B4800),
+    red: hex(0xA21D38),
+    load: hex(0x006D65),
+    track: hex(0xCEDBEA),
+    tracksel: hex(0xBACEEA),
+};
+
 /// Tokens of the current theme.
 pub fn t(ui: &egui::Ui) -> &'static Tokens {
-    if ui.visuals().dark_mode { &DARK } else { &LIGHT }
+    let v = ui.visuals();
+    if v.panel_fill == OLD_DARK.bg {
+        &OLD_DARK
+    } else if v.panel_fill == OLD_LIGHT.bg {
+        &OLD_LIGHT
+    } else if v.dark_mode {
+        &DARK
+    } else {
+        &LIGHT
+    }
 }
 
 /// Sizes from the mockup.
@@ -142,6 +196,7 @@ pub fn setup(ctx: &egui::Context) {
         fonts.families.entry(family).or_default().insert(0, name.into());
         true
     };
+    add("symbols", "seguisym.ttf", FontFamily::Proportional);
     add("segoe", "segoeui.ttf", FontFamily::Proportional);
     add("consolas", "consola.ttf", FontFamily::Monospace);
     // Bold is for headers and high load.
@@ -187,8 +242,17 @@ pub fn setup(ctx: &egui::Context) {
     });
     // The mouse wheel scrolls exactly three table rows.
     ctx.options_mut(|o| o.input_options.line_scroll_speed = 3.0 * (size::ROW + 1.0));
-    ctx.style_mut_of(egui::Theme::Dark, |s| visuals(&mut s.visuals, &DARK, true));
-    ctx.style_mut_of(egui::Theme::Light, |s| visuals(&mut s.visuals, &LIGHT, false));
+    palette(ctx, false);
+}
+
+pub fn palette(ctx: &egui::Context, instrument: bool) {
+    let (dark, light) = if instrument {
+        (&OLD_DARK, &OLD_LIGHT)
+    } else {
+        (&DARK, &LIGHT)
+    };
+    ctx.style_mut_of(egui::Theme::Dark, |s| visuals(&mut s.visuals, dark, true));
+    ctx.style_mut_of(egui::Theme::Light, |s| visuals(&mut s.visuals, light, false));
 }
 
 fn visuals(v: &mut egui::Visuals, t: &Tokens, dark: bool) {
@@ -222,21 +286,21 @@ fn visuals(v: &mut egui::Visuals, t: &Tokens, dark: bool) {
 
     w.inactive.bg_fill = t.field;
     w.inactive.weak_bg_fill = t.btn;
-    w.inactive.bg_stroke = Stroke::new(1.0, t.line);
+    w.inactive.bg_stroke = Stroke::new(1.0, t.ctl);
     w.inactive.fg_stroke = Stroke::new(1.0, t.text);
     w.inactive.corner_radius = r;
     w.inactive.expansion = 0.0;
 
     w.hovered.bg_fill = t.hover;
     w.hovered.weak_bg_fill = t.hover;
-    w.hovered.bg_stroke = Stroke::new(1.0, t.line);
+    w.hovered.bg_stroke = Stroke::new(1.5, t.accent);
     w.hovered.fg_stroke = Stroke::new(1.0, t.text);
     w.hovered.corner_radius = r;
     w.hovered.expansion = 0.0;
 
     w.active.bg_fill = t.sel;
     w.active.weak_bg_fill = t.sel;
-    w.active.bg_stroke = Stroke::new(1.0, t.sel);
+    w.active.bg_stroke = Stroke::new(1.5, t.accent);
     w.active.fg_stroke = Stroke::new(1.0, t.seltext);
     w.active.corner_radius = r;
     w.active.expansion = 0.0;
@@ -274,4 +338,36 @@ pub fn warn(ui: &egui::Ui) -> Color32 {
 }
 pub fn bad(ui: &egui::Ui) -> Color32 {
     t(ui).red
+}
+
+#[test]
+fn graphite_contrast() {
+    fn luminance(c: Color32) -> f32 {
+        let lin = |v: u8| {
+            let v = v as f32 / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+    let check = |a, b, limit| {
+        let (x, y) = (luminance(a), luminance(b));
+        let ratio = (x.max(y) + 0.05) / (x.min(y) + 0.05);
+        assert!(ratio >= limit, "{a:?} {b:?} {ratio}");
+    };
+    for t in [LIGHT, DARK] {
+        for bg in [t.bg, t.panel, t.hover, t.field] {
+            for color in [t.text, t.weak, t.faint, t.red, t.amber, t.accent] {
+                check(color, bg, 4.5);
+            }
+            check(t.ctl, bg, 3.);
+        }
+        check(t.seltext, t.sel, 4.5);
+        check(t.accent, t.sel, 3.);
+        check(t.load, t.track, 3.);
+        check(t.seltext, t.tracksel, 3.);
+    }
 }
