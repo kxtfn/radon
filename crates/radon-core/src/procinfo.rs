@@ -28,6 +28,9 @@ pub struct StaticInfo {
     pub user: Option<String>,
     /// Full name ("DESKTOP-1\evil")
     pub user_full: Option<String>,
+    /// Runs as LocalSystem, LocalService or NetworkService (by SID, so it works on any
+    /// Windows language, where the names are translated).
+    pub system_account: bool,
     pub is_32bit: Option<bool>,
     pub elevated: Option<bool>,
     pub integrity: Option<&'static str>,
@@ -49,6 +52,7 @@ pub fn resolve(pid: u32) -> StaticInfo {
     let mut info = StaticInfo::default();
     if pid == 0 || pid == 4 {
         info.user = Some(system_account_name());
+        info.system_account = true;
         info.integrity = Some("System");
         return info;
     }
@@ -65,9 +69,10 @@ pub fn resolve(pid: u32) -> StaticInfo {
         let mut tok = HANDLE::default();
         if OpenProcessToken(h.0, TOKEN_QUERY, &mut tok).is_ok() {
             let tok = Handle(tok);
-            if let Some((short, full)) = token_user(tok.0) {
+            if let Some((short, full, system)) = token_user(tok.0) {
                 info.user = Some(short);
                 info.user_full = Some(full);
+                info.system_account = system;
             }
             info.elevated = token_elevated(tok.0);
             info.integrity = token_integrity(tok.0);
@@ -108,10 +113,16 @@ unsafe fn token_info(tok: HANDLE, class: windows::Win32::Security::TOKEN_INFORMA
     }
 }
 
-unsafe fn token_user(tok: HANDLE) -> Option<(String, String)> {
+unsafe fn token_user(tok: HANDLE) -> Option<(String, String, bool)> {
+    use windows::Win32::Security::{IsWellKnownSid, WinLocalServiceSid, WinLocalSystemSid, WinNetworkServiceSid};
     let buf = unsafe { token_info(tok, TokenUser)? };
     let tu = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
-    sid_name(tu.User.Sid)
+    let sid = tu.User.Sid;
+    let system = [WinLocalSystemSid, WinLocalServiceSid, WinNetworkServiceSid]
+        .into_iter()
+        .any(|w| unsafe { IsWellKnownSid(sid, w) }.as_bool());
+    let (short, full) = sid_name(sid)?;
+    Some((short, full, system))
 }
 
 unsafe fn token_elevated(tok: HANDLE) -> Option<bool> {

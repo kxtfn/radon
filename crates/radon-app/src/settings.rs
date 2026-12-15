@@ -34,6 +34,8 @@ pub struct Settings {
     pub theme: Theme,
     pub instrument: bool,
     pub diagnostics: bool,
+    /// Tint process rows by kind: services, Windows, elevated, Store apps, suspended.
+    pub kind_colors: bool,
     /// Column widths set by the user
     pub widths: HashMap<Col, f32>,
     /// Resolve host names from IPs (reverse DNS). Radon's only network request.
@@ -55,6 +57,7 @@ impl Default for Settings {
             sort_desc: true,
             theme: Theme::System,
             instrument: true,
+            kind_colors: true,
             diagnostics: false,
             widths: HashMap::new(),
             reverse_dns: true,

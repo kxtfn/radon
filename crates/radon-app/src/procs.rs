@@ -404,6 +404,15 @@ impl ProcView {
         // egui stores width state by column index, so the table id depends on the order:
         // after a move the widths come from the settings instead of "sliding" to the neighbours.
         let mark = crate::widgets::row_marker(ui);
+        let dark = ui.visuals().dark_mode;
+        let elevated_normal = snap
+            .procs
+            .iter()
+            .find(|p| p.raw.name.eq_ignore_ascii_case("explorer.exe"))
+            .and_then(|p| p.info.elevated)
+            .unwrap_or(false);
+        let table_x = ui.clip_rect().x_range();
+        let layer = ui.layer_id();
         let mut tb = TableBuilder::new(ui)
             .id_salt(("procs", &cols))
             .striped(false)
@@ -504,8 +513,26 @@ impl ProcView {
                 let key = p.key();
                 let sel = selected == Some(key);
                 row.set_selected(sel);
-                for &c in cols.iter() {
+                let tint = (s.kind_colors && !sel)
+                    .then(|| kind(p, snap, elevated_normal))
+                    .flatten()
+                    .map(|k| k.tint(dark));
+                for (i, &c) in cols.iter().enumerate() {
                     row.col(|ui| {
+                        if i == 0
+                            && let Some(tint) = tint
+                        {
+                            // The whole visible row, painted from the first cell before any content:
+                            // the cell's own painter is clipped to the cell, so use the layer's,
+                            // clipped to the table width and to the scrolled body.
+                            let y = ui.max_rect().y_range().expand(0.5 * ui.spacing().item_spacing.y);
+                            let row_rect = egui::Rect::from_x_y_ranges(table_x, y);
+                            let body = egui::Rect::from_x_y_ranges(table_x, ui.clip_rect().y_range());
+                            ui.ctx()
+                                .layer_painter(layer)
+                                .with_clip_rect(row_rect.intersect(body))
+                                .rect_filled(row_rect, 0.0, tint);
+                        }
                         cell(ui, c, p, r, tree, sel, &lead, snap, &self.collapsed, icons, acts);
                     });
                 }
@@ -1055,6 +1082,74 @@ pub fn priority_from_base(base: i32) -> Option<u32> {
         24 => 0x100,
         _ => return None,
     })
+}
+
+/// What kind of process a row is, for the row tint (as Process Hacker does).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Suspended,
+    Service,
+    System,
+    Elevated,
+    Store,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 5] = [
+        Kind::Service,
+        Kind::System,
+        Kind::Elevated,
+        Kind::Store,
+        Kind::Suspended,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Suspended => l("Suspended", "Приостановлены"),
+            Kind::Service => l("Services", "Службы"),
+            Kind::System => l("Windows and system accounts", "Windows и системные учётные записи"),
+            Kind::Elevated => l("Running as administrator", "Запущены от администратора"),
+            Kind::Store => l("Store apps", "Приложения из Store"),
+        }
+    }
+
+    /// Hue of the kind; the row gets it at low opacity, so it reads on both palettes.
+    pub fn color(self) -> egui::Color32 {
+        match self {
+            Kind::Service => egui::Color32::from_rgb(0xE0, 0x6C, 0x9A),
+            Kind::System => egui::Color32::from_rgb(0x5B, 0x8D, 0xEF),
+            Kind::Elevated => egui::Color32::from_rgb(0xE8, 0x9A, 0x2E),
+            Kind::Store => egui::Color32::from_rgb(0x2F, 0xB8, 0xC8),
+            Kind::Suspended => egui::Color32::from_rgb(0x8A, 0x94, 0xA6),
+        }
+    }
+
+    pub fn tint(self, dark: bool) -> egui::Color32 {
+        self.color().gamma_multiply(if dark { 0.20 } else { 0.18 })
+    }
+}
+
+/// Kind of a process; `None` for the user's own ordinary programs (no tint).
+/// `elevated_normal`: the shell itself runs elevated (UAC off), so elevation marks nothing.
+pub fn kind(p: &Proc, snap: &Snapshot, elevated_normal: bool) -> Option<Kind> {
+    if p.raw.suspended {
+        return Some(Kind::Suspended);
+    }
+    if snap.services.contains_key(&p.raw.pid) {
+        return Some(Kind::Service);
+    }
+    let info = &p.info;
+    if p.raw.pid <= 4 || info.system_account || (!info.access && info.user.is_none()) {
+        return Some(Kind::System);
+    }
+    let path = info.path.as_deref().unwrap_or("").to_ascii_lowercase();
+    if path.contains("\\windowsapps\\") || path.contains("\\systemapps\\") {
+        return Some(Kind::Store);
+    }
+    if !elevated_normal && info.elevated == Some(true) {
+        return Some(Kind::Elevated);
+    }
+    None
 }
 
 #[cfg(test)]

@@ -1030,12 +1030,51 @@ impl RadonApp {
             Self::settings_row(ui, l("Palette", "Палитра"), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 24.0;
-                    for (old, name) in [(false, l("Graphite", "Графит")), (true, "Instrument")] {
+                    for (old, name) in [(false, l("Graphite", "Графит")), (true, l("Instrument", "Прибор"))]
+                    {
                         if widgets::radio(ui, self.settings.instrument == old, name).clicked() {
                             self.settings.instrument = old;
                             theme::palette(ui.ctx(), old);
                         }
                     }
+                });
+            });
+            Self::settings_row(ui, l("Row colors", "Цвет строк"), |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    if widgets::check(
+                        ui,
+                        self.settings.kind_colors,
+                        l("Color processes by kind", "Раскрашивать процессы по типу"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.settings.kind_colors = !self.settings.kind_colors;
+                    }
+                    let dark = ui.visuals().dark_mode;
+                    for k in procs::Kind::ALL {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 14.0), egui::Sense::hover());
+                            ui.painter().rect_filled(r, 2.0, t.bg);
+                            ui.painter().rect_filled(r, 2.0, k.tint(dark));
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(r.min, egui::vec2(3.0, r.height())),
+                                0.0,
+                                k.color(),
+                            );
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(k.name()).size(12.0).color(t.weak));
+                        });
+                    }
+                    ui.label(
+                        RichText::new(l(
+                            "Your own programs have no color. \"Administrator\" is marked only when UAC is on.",
+                            "Ваши обычные программы без цвета. «От администратора» отмечается, только если включён UAC.",
+                        ))
+                        .size(12.0)
+                        .color(t.faint),
+                    );
                 });
             });
             Self::settings_row(ui, l("Diagnostics", "Диагностика"), |ui| {
