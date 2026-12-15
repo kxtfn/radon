@@ -225,6 +225,7 @@ pub fn apply(ctx: &egui::Context, theme: crate::settings::Theme) {
 }
 
 /// Цвета статусов.
+#[allow(dead_code)]
 pub fn warn(ui: &egui::Ui) -> Color32 {
     t(ui).amber
 }

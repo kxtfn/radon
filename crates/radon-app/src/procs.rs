@@ -158,6 +158,61 @@ struct Row {
     idx: usize,
     depth: u16,
     has_children: bool,
+    /// Свёрнутый узел дерева: числа в строке — сумма по всей ветке.
+    total: Option<Totals>,
+}
+
+/// Сумма нагрузки по ветке дерева (процесс + все потомки).
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Totals {
+    cpu: f32,
+    gpu: f32,
+    mem: u64,
+    disk: u64,
+    net: Option<u64>,
+    threads: u64,
+    handles: u64,
+}
+
+impl Totals {
+    fn own(p: &Proc) -> Self {
+        Totals {
+            cpu: p.cpu,
+            gpu: p.gpu,
+            mem: p.raw.private_ws,
+            disk: p.io_rate,
+            net: p.net.map(|n| n.rate()),
+            threads: p.raw.threads as u64,
+            handles: p.raw.handles as u64,
+        }
+    }
+
+    fn add(&mut self, o: &Totals) {
+        self.cpu += o.cpu;
+        self.gpu += o.gpu;
+        self.mem += o.mem;
+        self.disk += o.disk;
+        self.net = match (self.net, o.net) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+        };
+        self.threads += o.threads;
+        self.handles += o.handles;
+    }
+
+    /// Сравнение по числовому столбцу; None — столбец не числовой.
+    fn cmp(&self, o: &Totals, c: Col) -> Option<Ordering> {
+        Some(match c {
+            Col::Cpu => self.cpu.total_cmp(&o.cpu),
+            Col::Gpu => self.gpu.total_cmp(&o.gpu),
+            Col::Memory => self.mem.cmp(&o.mem),
+            Col::Disk => self.disk.cmp(&o.disk),
+            Col::Net => self.net.cmp(&o.net),
+            Col::Threads => self.threads.cmp(&o.threads),
+            Col::Handles => self.handles.cmp(&o.handles),
+            _ => return None,
+        })
+    }
 }
 
 #[derive(PartialEq, Clone)]
@@ -239,6 +294,7 @@ impl ProcView {
                 idx,
                 depth: 0,
                 has_children: false,
+                total: None,
             }));
         } else {
             let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -249,17 +305,46 @@ impl ProcView {
                     None => roots.push(i),
                 }
             }
-            roots.sort_by(cmp);
+            // Суммы по веткам: обход в глубину, затем снизу вверх добавляем детей к родителю.
+            let mut totals: Vec<Totals> = snap.procs.iter().map(Totals::own).collect();
+            let mut order = Vec::with_capacity(snap.procs.len());
+            let mut walk: Vec<usize> = roots.clone();
+            while let Some(i) = walk.pop() {
+                order.push(i);
+                if let Some(k) = children.get(&i) {
+                    walk.extend(k.iter().copied());
+                }
+            }
+            for &i in order.iter().rev() {
+                if let Some(k) = children.get(&i) {
+                    for &c in k {
+                        let t = totals[c];
+                        totals[i].add(&t);
+                    }
+                }
+            }
+            // В дереве числовые столбцы сортируются по сумме ветки: «тяжёлое» дерево с лёгким
+            // родителем (explorer → Telegram) поднимается наверх.
+            let tree_cmp = |a: &usize, b: &usize| {
+                let o = totals[*a]
+                    .cmp(&totals[*b], s.sort)
+                    .unwrap_or_else(|| compare(&snap.procs[*a], &snap.procs[*b], s.sort));
+                let o = if s.sort_desc { o.reverse() } else { o };
+                o.then(snap.procs[*a].raw.pid.cmp(&snap.procs[*b].raw.pid))
+            };
+            roots.sort_by(tree_cmp);
             for v in children.values_mut() {
-                v.sort_by(cmp);
+                v.sort_by(tree_cmp);
             }
             let mut stack: Vec<(usize, u16)> = roots.into_iter().rev().map(|i| (i, 0)).collect();
             while let Some((i, d)) = stack.pop() {
                 let kids = children.get(&i);
+                let collapsed = kids.is_some() && self.collapsed.contains(&snap.procs[i].key());
                 self.rows.push(Row {
                     idx: i,
                     depth: d,
                     has_children: kids.is_some(),
+                    total: collapsed.then_some(totals[i]),
                 });
                 if let Some(k) = kids
                     && !self.collapsed.contains(&snap.procs[i].key())
@@ -277,6 +362,14 @@ impl ProcView {
 
     pub fn key_at(&self, snap: &Snapshot, row: usize) -> Option<Key> {
         self.rows.get(row).map(|r| snap.procs[r.idx].key())
+    }
+
+    /// Прямоугольник заголовка столбца (по имени варианта, для отладочного режима).
+    pub fn header_rect(&self, name: &str) -> Option<egui::Rect> {
+        self.header_rects
+            .iter()
+            .find(|(c, _)| format!("{c:?}") == name)
+            .map(|(_, r)| *r)
     }
 
     pub fn len(&self) -> usize {
@@ -310,12 +403,14 @@ impl ProcView {
         for c in &cols {
             let w = s.widths.get(c).copied().unwrap_or_else(|| c.width());
             tb = tb.column(if *c == Col::Name {
-                // Не тянется вручную: так egui пересчитывает его ширину каждый кадр под окно.
-                Column::remainder().at_least(160.0).clip(true).resizable(false)
+                Column::initial(w).at_least(120.0).clip(true)
             } else {
                 Column::initial(w).at_least(40.0).clip(true)
             });
         }
+        // Пустой столбец справа забирает свободное место (как в Проводнике),
+        // поэтому все настоящие столбцы, включая «Имя», меняют ширину перетаскиванием.
+        tb = tb.column(Column::remainder().resizable(false));
         if let Some(r) = scroll_to {
             tb = tb.scroll_to_row(r, None);
         }
@@ -336,7 +431,7 @@ impl ProcView {
                     if dragging {
                         ui.painter().rect_filled(outer, 0.0, t.hover);
                     }
-                    if i + 1 < ncols {
+                    if i < ncols {
                         ui.painter()
                             .vline(outer.right() - 0.5, outer.y_range(), egui::Stroke::new(1.0, t.line));
                     }
@@ -369,6 +464,8 @@ impl ProcView {
                     r.context_menu(|ui| columns_menu(ui, &cols, acts));
                 });
             }
+            // Пустой столбец-заполнитель.
+            h.col(|_| {});
         })
         .body(|body| {
             body.rows(theme::size::ROW, self.rows.len(), |mut row| {
@@ -403,6 +500,7 @@ impl ProcView {
                         );
                     });
                 }
+                row.col(|_| {});
                 let resp = row.response();
                 if resp.clicked() || resp.secondary_clicked() {
                     acts.push(Act::Select(key));
@@ -411,9 +509,9 @@ impl ProcView {
             });
         });
 
-        // Ширины столбцов (кроме последнего, он тянется на остаток) — в настройки.
+        // Ширины столбцов — в настройки.
         for (c, rect) in rects.iter() {
-            if *c != Col::Name {
+            {
                 // rect — внешний прямоугольник ячейки, а Column::initial ждёт ширину без полей (2×8 px).
                 let w = rect.width() - 16.0;
                 let saved = s.widths.get(c).copied().unwrap_or_else(|| c.width());
@@ -690,28 +788,11 @@ fn cell(
             ui.add_space(2.0);
             icons.show(ui, p.info.path.as_deref());
             ui.add_space(6.0);
-            // Имя занимает всё место до PID; PID — приглушённо справа, чтобы различать одинаковые имена.
-            let pid = ui
-                .painter()
-                .layout_no_wrap(p.raw.pid.to_string(), egui::FontId::proportional(12.0), t.weak);
-            let name_w = (ui.available_width() - pid.size().x - 8.0).max(20.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(name_w, theme::size::ROW),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.set_max_width(name_w);
-                    ui.add(
-                        egui::Label::new(RichText::new(display_name(p)).color(name_color))
-                            .selectable(false)
-                            .truncate(),
-                    );
-                },
+            ui.add(
+                egui::Label::new(RichText::new(display_name(p)).color(name_color))
+                    .selectable(false)
+                    .truncate(),
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(p.raw.pid.to_string()).size(12.0).color(t.weak)).selectable(false),
-                );
-            });
         }
         Col::Pid => right_plain(ui, p.raw.pid.to_string()),
         Col::Status => {
@@ -721,52 +802,41 @@ fn cell(
                 plain(ui, l("Running", "Выполняется"), t.weak);
             }
         }
-        Col::Cpu => number(
-            ui,
-            fmt::pct(p.cpu),
-            p.cpu / lead.cpu,
-            level(p.cpu, 50.0, 85.0, 0.05),
-            sel,
-        ),
-        Col::Gpu => number(
-            ui,
-            fmt::pct(p.gpu),
-            p.gpu / lead.gpu,
-            level(p.gpu, 50.0, 85.0, 0.05),
-            sel,
-        ),
+        Col::Cpu => {
+            let v = r.total.map_or(p.cpu, |t| t.cpu);
+            number(ui, fmt::pct(v), v / lead.cpu, level(v, 50.0, 85.0, 0.05), sel)
+        }
+        Col::Gpu => {
+            let v = r.total.map_or(p.gpu, |t| t.gpu);
+            number(ui, fmt::pct(v), v / lead.gpu, level(v, 50.0, 85.0, 0.05), sel)
+        }
         Col::Memory => {
-            let v = p.raw.private_ws as f32;
+            let b = r.total.map_or(p.raw.private_ws, |t| t.mem);
             let total = mem_total.max(1) as f32;
             number(
                 ui,
-                fmt::bytes(p.raw.private_ws),
-                v / lead.mem,
-                level(v / total, 0.10, 0.25, 0.0),
+                fmt::bytes(b),
+                b as f32 / lead.mem,
+                level(b as f32 / total, 0.10, 0.25, 0.0),
                 sel,
             )
         }
         Col::Disk => {
-            let v = p.io_rate as f32;
+            let b = r.total.map_or(p.io_rate, |t| t.disk);
+            let v = b as f32;
             number(
                 ui,
-                fmt::rate(p.io_rate),
+                fmt::rate(b),
                 v / lead.disk,
                 level(v, 50.0 * MB, 200.0 * MB, 0.05 * MB),
                 sel,
             )
         }
-        Col::Net => match p.net {
-            Some(n) => {
-                let v = n.rate() as f32;
+        Col::Net => match r.total.map_or(p.net.map(|n| n.rate()), |t| t.net) {
+            Some(b) => {
+                let v = b as f32;
                 // 50 и 200 Мбит/с
-                number(
-                    ui,
-                    fmt::bits(n.rate()),
-                    v / lead.net,
-                    level(v, 6.25e6, 25e6, 6250.0),
-                    sel,
-                )
+                number(ui, fmt::bits(b), v / lead.net, level(v, 6.25e6, 25e6, 6250.0), sel)
             }
             None => number(ui, dash.into(), 0.0, Level::Zero, sel),
         },
@@ -781,8 +851,8 @@ fn cell(
             },
         ),
         Col::User => plain(ui, p.info.user.as_deref().unwrap_or(dash), t.text),
-        Col::Threads => right_plain(ui, p.raw.threads.to_string()),
-        Col::Handles => right_plain(ui, fmt::num(p.raw.handles as u64)),
+        Col::Threads => right_plain(ui, r.total.map_or(p.raw.threads as u64, |t| t.threads).to_string()),
+        Col::Handles => right_plain(ui, fmt::num(r.total.map_or(p.raw.handles as u64, |t| t.handles))),
         Col::Bits => plain(
             ui,
             match p.info.is_32bit {
@@ -905,4 +975,81 @@ pub fn priority_from_base(base: i32) -> Option<u32> {
         24 => 0x100,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use radon_core::collector::{Proc, Snapshot};
+    use radon_core::ntproc::RawProc;
+
+    use super::*;
+
+    fn proc(pid: u32, ppid: u32, mem_mb: u64) -> Proc {
+        Proc {
+            raw: RawProc {
+                pid,
+                ppid,
+                name: format!("p{pid}.exe"),
+                create_time: pid as i64,
+                cpu_time: 0,
+                private_ws: mem_mb << 20,
+                ws: 0,
+                peak_ws: 0,
+                private_bytes: 0,
+                page_faults: 0,
+                threads: 1,
+                handles: 1,
+                session: 1,
+                base_priority: 8,
+                read_ops: 0,
+                write_ops: 0,
+                other_ops: 0,
+                read_bytes: 0,
+                write_bytes: 0,
+                other_bytes: 0,
+                suspended: false,
+            },
+            cpu: 0.0,
+            io_rate: 0,
+            gpu: 0.0,
+            net: None,
+            info: Arc::default(),
+        }
+    }
+
+    fn snap(procs: Vec<Proc>) -> Snapshot {
+        let index = procs.iter().enumerate().map(|(i, p)| (p.raw.pid, i)).collect();
+        Snapshot {
+            seq: 1,
+            procs,
+            index,
+            ..Default::default()
+        }
+    }
+
+    /// В дереве ветка «лёгкий родитель + тяжёлый ребёнок» идёт выше среднего одиночного процесса,
+    /// а у свёрнутой ветки в строке — сумма.
+    #[test]
+    fn tree_sorts_by_branch_total() {
+        // 100: родитель 10 МБ → ребёнок 101 на 500 МБ; 200: одиночный на 300 МБ.
+        let s = snap(vec![proc(100, 0, 10), proc(101, 100, 500), proc(200, 0, 300)]);
+        let settings = crate::settings::Settings {
+            tree: true,
+            sort: Col::Memory,
+            sort_desc: true,
+            ..Default::default()
+        };
+        let mut v = ProcView::default();
+        v.rebuild(&s, &settings, "");
+        let order: Vec<u32> = v.rows.iter().map(|r| s.procs[r.idx].raw.pid).collect();
+        assert_eq!(order, vec![100, 101, 200]);
+
+        v.toggle((100, 100));
+        v.rebuild(&s, &settings, "");
+        let first = v.rows[0];
+        assert_eq!(s.procs[first.idx].raw.pid, 100);
+        assert_eq!(first.total.map(|t| t.mem >> 20), Some(510));
+    }
 }

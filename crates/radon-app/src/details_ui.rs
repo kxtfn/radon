@@ -538,6 +538,18 @@ fn resources(ui: &mut egui::Ui, p: Option<&Proc>, det: Option<&ProcDetails>) {
 }
 
 fn modules(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
+    // Те же поля 12 px, что и у остальных вкладок.
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 12,
+            right: 12,
+            top: 10,
+            bottom: 0,
+        })
+        .show(ui, |ui| modules_inner(ui, det, loading));
+}
+
+fn modules_inner(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
     let Some(d) = det else {
         if loading {
             ui.spinner();
@@ -568,7 +580,7 @@ fn modules(ui: &mut egui::Ui, det: Option<&ProcDetails>, loading: bool) {
     );
     TableBuilder::new(ui)
         .id_salt("modules")
-        .striped(true)
+        .striped(false)
         .resizable(true)
         .auto_shrink(false)
         .column(Column::initial(150.0).clip(true))

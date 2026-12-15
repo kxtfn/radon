@@ -169,3 +169,63 @@ pub fn kv_top(ui: &mut egui::Ui) {
     ui.painter()
         .hline(left..=left + full, ui.cursor().top() - 0.5, Stroke::new(1.0, t.sep));
 }
+
+/// Переключатель (радиокнопка) с ровным выравниванием кружка по тексту. Строка 28 px.
+pub fn radio(ui: &mut egui::Ui, on: bool, text: &str) -> Response {
+    choice(ui, on, text, true, true)
+}
+
+/// Флажок с ровным выравниванием по тексту. Строка 28 px.
+pub fn check(ui: &mut egui::Ui, on: bool, text: &str, enabled: bool) -> Response {
+    choice(ui, on, text, false, enabled)
+}
+
+fn choice(ui: &mut egui::Ui, on: bool, text: &str, round: bool, enabled: bool) -> Response {
+    let t = theme::t(ui);
+    let color = if enabled { t.text } else { t.faint };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), egui::FontId::proportional(13.0), color);
+    let size = vec2(14.0 + 8.0 + galley.size().x, 28.0);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let p = ui.painter();
+    let box_rect = Rect::from_center_size(egui::pos2(rect.left() + 7.0, rect.center().y), vec2(14.0, 14.0));
+    let stroke = if !enabled {
+        t.sep
+    } else if on {
+        t.accent
+    } else if resp.hovered() {
+        t.weak
+    } else {
+        t.line
+    };
+    if round {
+        p.circle(box_rect.center(), 7.0, t.field, Stroke::new(1.0, stroke));
+        if on {
+            p.circle_filled(box_rect.center(), 3.5, if enabled { t.accent } else { t.faint });
+        }
+    } else if on {
+        p.rect(
+            box_rect,
+            2.0,
+            if enabled { t.accent } else { t.faint },
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+        let s = box_rect.width() / 14.0;
+        let at = |x: f32, y: f32| egui::pos2(box_rect.left() + x * s, box_rect.top() + y * s);
+        p.line(
+            vec![at(3.5, 7.2), at(6.0, 9.7), at(10.8, 4.6)],
+            Stroke::new(1.6, t.field),
+        );
+    } else {
+        p.rect(box_rect, 2.0, t.field, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    }
+    p.galley(
+        egui::pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    resp
+}

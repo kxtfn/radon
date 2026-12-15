@@ -29,6 +29,8 @@ enum Section {
     Services,
     Startup,
     System,
+    /// Настройки — отдельный пункт внизу бокового меню.
+    Settings,
 }
 
 impl Section {
@@ -46,6 +48,7 @@ impl Section {
             Section::Services => l("Services", "Службы"),
             Section::Startup => l("Startup", "Автозагрузка"),
             Section::System => l("System", "Состояние ПК"),
+            Section::Settings => l("Settings", "Настройки"),
         }
     }
     fn icon(self) -> Glyph {
@@ -55,6 +58,7 @@ impl Section {
             Section::Services => Glyph::Services,
             Section::Startup => Glyph::Startup,
             Section::System => Glyph::Health,
+            Section::Settings => Glyph::Gear,
         }
     }
     fn planned(self) -> &'static str {
@@ -75,7 +79,7 @@ impl Section {
                 "Coming in stage 7: load, temperatures and hardware.",
                 "Раздел появится на этапе 7: нагрузка, температуры и компоненты ПК.",
             ),
-            Section::Processes => "",
+            Section::Processes | Section::Settings => "",
         }
     }
 }
@@ -437,6 +441,7 @@ impl RadonApp {
                 "services" => Section::Services,
                 "startup" => Section::Startup,
                 "system" => Section::System,
+                "settings" => Section::Settings,
                 _ => Section::Processes,
             };
         }
@@ -468,35 +473,43 @@ impl RadonApp {
     }
 
     fn nav(&mut self, ui: &mut egui::Ui) {
-        let t = theme::t(ui);
         ui.add_space(8.0);
-        for s in Section::ALL {
-            let (rect, r) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), size::NAV_ITEM), egui::Sense::click());
-            let selected = self.section == s;
-            let p = ui.painter();
-            if selected {
-                p.rect_filled(rect, 0.0, t.sel);
-                p.rect_filled(
-                    egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())),
-                    0.0,
-                    t.accent,
-                );
-            } else if r.hovered() {
-                p.rect_filled(rect, 0.0, t.hover);
-            }
-            let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(22.0, 0.0), egui::vec2(16.0, 16.0));
-            glyphs::paint(p, icon, s.icon(), if selected { t.accent } else { t.weak });
-            p.text(
-                rect.left_center() + egui::vec2(40.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                s.title(),
-                egui::FontId::proportional(13.0),
-                t.text,
+        for sec in Section::ALL {
+            self.nav_item(ui, sec);
+        }
+        // «Настройки» прижаты к низу бокового меню.
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(8.0);
+            self.nav_item(ui, Section::Settings);
+        });
+    }
+
+    fn nav_item(&mut self, ui: &mut egui::Ui, sec: Section) {
+        let t = theme::t(ui);
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::NAV_ITEM), egui::Sense::click());
+        let selected = self.section == sec;
+        let p = ui.painter();
+        if selected {
+            p.rect_filled(rect, 0.0, t.sel);
+            p.rect_filled(
+                egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())),
+                0.0,
+                t.accent,
             );
-            if r.clicked() {
-                self.section = s;
-            }
+        } else if r.hovered() {
+            p.rect_filled(rect, 0.0, t.hover);
+        }
+        let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(22.0, 0.0), egui::vec2(16.0, 16.0));
+        glyphs::paint(p, icon, sec.icon(), if selected { t.accent } else { t.weak });
+        p.text(
+            rect.left_center() + egui::vec2(40.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            sec.title(),
+            egui::FontId::proportional(13.0),
+            t.text,
+        );
+        if r.clicked() {
+            self.section = sec;
         }
     }
 
@@ -627,7 +640,8 @@ impl RadonApp {
             .painter()
             .layout_no_wrap("Ctrl+F".into(), egui::FontId::proportional(11.0), t.faint);
         let kbd_w = kbd.size().x;
-        if self.search.is_empty() {
+        // В узком поле подсказка Ctrl+F не помещается — не рисуем её.
+        if self.search.is_empty() && width >= 220.0 {
             ui.painter().galley(
                 egui::pos2(rect.right() - 8.0 - kbd_w, rect.center().y - kbd.size().y / 2.0),
                 kbd,
@@ -636,7 +650,10 @@ impl RadonApp {
         }
         let edit_rect = egui::Rect::from_min_max(
             egui::pos2(rect.left() + 30.0, rect.top() + 1.0),
-            egui::pos2(rect.right() - 12.0 - kbd_w, rect.bottom() - 1.0),
+            egui::pos2(
+                rect.right() - if width >= 220.0 { 12.0 + kbd_w } else { 6.0 },
+                rect.bottom() - 1.0,
+            ),
         );
         let hint = if width < 230.0 {
             l("Search", "Поиск")
@@ -688,9 +705,6 @@ impl RadonApp {
                 egui::Popup::menu(&cols).show(|ui| procs::columns_menu(ui, &self.settings.columns, acts));
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let gear = widgets::tool_button(ui, Some(Glyph::Gear), None, false, false)
-                        .on_hover_text(l("Settings", "Настройки"));
-                    egui::Popup::menu(&gear).width(300.0).show(|ui| self.settings_menu(ui));
                     let pause_glyph = if self.paused { Glyph::Play } else { Glyph::Pause };
                     if widgets::tool_button(ui, Some(pause_glyph), None, self.paused, false)
                         .on_hover_text(if self.paused {
@@ -720,113 +734,139 @@ impl RadonApp {
         );
     }
 
-    fn settings_menu(&mut self, ui: &mut egui::Ui) {
-        {
-            ui.label(RichText::new("Language · Язык").weak());
-            let lang = self.settings.language;
-            ui.radio_value(&mut self.settings.language, crate::i18n::Language::English, "English");
-            ui.radio_value(&mut self.settings.language, crate::i18n::Language::Russian, "Русский");
-            if lang != self.settings.language {
-                crate::i18n::set(self.settings.language);
-            }
-            ui.separator();
-            ui.label(RichText::new(l("Theme", "Тема")).weak());
-            let before = self.settings.theme;
-            ui.radio_value(
-                &mut self.settings.theme,
-                Theme::System,
-                l("Same as Windows", "Как в Windows"),
-            );
-            ui.radio_value(&mut self.settings.theme, Theme::Light, l("Light", "Светлая"));
-            ui.radio_value(&mut self.settings.theme, Theme::Dark, l("Dark", "Тёмная"));
-            if before != self.settings.theme {
-                theme::apply(ui.ctx(), self.settings.theme);
-            }
-            ui.separator();
+    /// Страница настроек (пункт «Настройки» внизу бокового меню).
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        let t = theme::t(ui);
+        // Шапка 40 px, как у панели инструментов.
+        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::TOOLBAR), egui::Sense::hover());
+        ui.painter().rect_filled(bar, 0.0, t.panel);
+        ui.painter()
+            .hline(bar.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0, t.line));
+        ui.painter().text(
+            bar.left_center() + egui::vec2(16.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            l("Settings", "Настройки"),
+            theme::semibold(14.0),
+            t.text,
+        );
 
-            let exe = std::env::current_exe()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
-            let ours = self
-                .replaced
-                .as_deref()
-                .is_some_and(|v| v.to_lowercase().contains(&exe.to_lowercase()));
-            let mut on = ours;
-            let r = ui
-                .add_enabled(
-                    self.elevated,
-                    egui::Checkbox::new(
-                        &mut on,
-                        l(
-                            "Open Radon instead of Windows Task Manager",
-                            "Открывать Radon вместо диспетчера задач Windows",
-                        ),
-                    ),
-                )
-                .on_hover_text(l(
-                    "Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu will open Radon",
-                    "Ctrl+Shift+Esc, Ctrl+Alt+Del и меню панели задач будут открывать Radon",
-                ))
-                .on_disabled_hover_text(l(
-                    "Needs administrator rights: restart Radon as administrator",
-                    "Нужны права администратора: перезапустите Radon от администратора",
-                ));
-            if r.clicked() {
-                match actions::set_taskmgr_replacement(on) {
-                    Ok(()) => {
-                        self.replaced = actions::taskmgr_replacement();
-                        self.toast(if on {
-                            l(
-                                "Done: Ctrl+Shift+Esc now opens Radon. Don't move radon.exe",
-                                "Готово: Ctrl+Shift+Esc теперь открывает Radon. Не перемещайте radon.exe",
-                            )
-                        } else {
-                            l("Windows Task Manager restored", "Стандартный диспетчер задач возвращён")
-                        });
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 24 }).show(ui, |ui| {
+                ui.set_max_width(560.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let section = |ui: &mut egui::Ui, title: &str| {
+                    ui.add_space(14.0);
+                    ui.label(RichText::new(title).font(theme::semibold(13.0)).color(t.text));
+                    ui.add_space(6.0);
+                };
+                let hint = |ui: &mut egui::Ui, text: &str| {
+                    ui.add_space(2.0);
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.weak)).wrap());
+                };
+
+                section(ui, l("Language", "Язык"));
+                use crate::i18n::Language;
+                for (lang, name) in [(Language::English, "English"), (Language::Russian, "Русский")] {
+                    if widgets::radio(ui, self.settings.language == lang, name).clicked() {
+                        self.settings.language = lang;
+                        crate::i18n::set(lang);
                     }
-                    Err(e) => self.toast(lf!(
-                        "Could not change: {}",
-                        "Не удалось изменить: {}",
-                        crate::i18n::core(&e)
-                    )),
                 }
-            }
-            if let Some(v) = &self.replaced
-                && !ours
-            {
-                ui.label(
-                    RichText::new(lf!(
-                        "Task Manager is currently replaced by: {v}",
-                        "Сейчас диспетчер заменён на: {v}"
-                    ))
-                    .small()
-                    .color(theme::warn(ui)),
+
+                section(ui, l("Theme", "Тема"));
+                for (th, name) in [
+                    (Theme::System, l("Same as Windows", "Как в Windows")),
+                    (Theme::Light, l("Light", "Светлая")),
+                    (Theme::Dark, l("Dark", "Тёмная")),
+                ] {
+                    if widgets::radio(ui, self.settings.theme == th, name).clicked() {
+                        self.settings.theme = th;
+                        theme::apply(ui.ctx(), th);
+                    }
+                }
+
+                section(ui, l("Windows Task Manager", "Диспетчер задач Windows"));
+                let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+                let ours = self.replaced.as_deref().is_some_and(|v| v.to_lowercase().contains(&exe.to_lowercase()));
+                let r = widgets::check(
+                    ui,
+                    ours,
+                    l("Open Radon instead of Windows Task Manager", "Открывать Radon вместо диспетчера задач Windows"),
+                    self.elevated,
                 );
-            }
-            ui.separator();
-            ui.checkbox(
-                &mut self.settings.reverse_dns,
-                l(
-                    "Resolve host names of connections",
-                    "Определять имена узлов в соединениях",
-                ),
-            )
-            .on_hover_text(l(
-                "Reverse DNS for addresses on the Network tab. This is the only network request Radon makes",
-                "Обратный DNS для адресов на вкладке «Сеть». Это единственный сетевой запрос Radon",
-            ));
-            if !self.settings.reverse_dns {
-                self.dns = None;
-            }
-            if ui
-                .button(l("Open Windows Task Manager", "Открыть стандартный диспетчер задач"))
-                .clicked()
-            {
-                let r = actions::open_real_taskmgr(self.elevated);
-                self.result(l("Could not open", "Не удалось открыть"), r);
-                ui.close();
-            }
-        }
+                if r.clicked() {
+                    let on = !ours;
+                    match actions::set_taskmgr_replacement(on) {
+                        Ok(()) => {
+                            self.replaced = actions::taskmgr_replacement();
+                            self.toast(if on {
+                                l(
+                                    "Done: Ctrl+Shift+Esc now opens Radon. Don't move radon.exe",
+                                    "Готово: Ctrl+Shift+Esc теперь открывает Radon. Не перемещайте radon.exe",
+                                )
+                            } else {
+                                l("Windows Task Manager restored", "Стандартный диспетчер задач возвращён")
+                            });
+                        }
+                        Err(e) => self.toast(lf!(
+                            "Could not change: {}",
+                            "Не удалось изменить: {}",
+                            crate::i18n::core(&e)
+                        )),
+                    }
+                }
+                hint(
+                    ui,
+                    if self.elevated {
+                        l(
+                            "Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu will open Radon.",
+                            "Ctrl+Shift+Esc, Ctrl+Alt+Del и меню панели задач будут открывать Radon.",
+                        )
+                    } else {
+                        l(
+                            "Needs administrator rights: restart Radon as administrator.",
+                            "Нужны права администратора: перезапустите Radon от администратора.",
+                        )
+                    },
+                );
+                if let Some(v) = &self.replaced
+                    && !ours
+                {
+                    hint(
+                        ui,
+                        &lf!("Task Manager is currently replaced by: {v}", "Сейчас диспетчер заменён на: {v}"),
+                    );
+                }
+                ui.add_space(8.0);
+                if widgets::tool_button(ui, None, Some(l("Open Windows Task Manager", "Открыть стандартный диспетчер задач")), false, false)
+                    .clicked()
+                {
+                    let r = actions::open_real_taskmgr(self.elevated);
+                    self.result(l("Could not open", "Не удалось открыть"), r);
+                }
+
+                section(ui, l("Network", "Сеть"));
+                let dns = self.settings.reverse_dns;
+                if widgets::check(ui, dns, l("Resolve host names of connections", "Определять имена узлов в соединениях"), true)
+                    .clicked()
+                {
+                    self.settings.reverse_dns = !dns;
+                    if !self.settings.reverse_dns {
+                        self.dns = None;
+                    }
+                }
+                hint(
+                    ui,
+                    l(
+                        "Reverse DNS for addresses on the Network tab. This is the only network request Radon makes.",
+                        "Обратный DNS для адресов на вкладке «Сеть». Это единственный сетевой запрос Radon.",
+                    ),
+                );
+
+                section(ui, l("About", "О программе"));
+                hint(ui, &format!("Radon {}", env!("CARGO_PKG_VERSION")));
+            });
+        });
     }
 }
 
@@ -838,6 +878,20 @@ fn interval_name(ms: u64) -> String {
 }
 
 impl eframe::App for RadonApp {
+    /// Отладочный режим: подставляет движения мыши (перетаскивание границы столбца).
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let Some(sh) = &mut self.shot else { return };
+        if let Some((col, dx)) = sh.wants_drag().cloned()
+            && let Some(r) = self.view.header_rect(&col)
+        {
+            let from = egui::pos2(r.right(), r.center().y);
+            sh.start_drag(from, from + egui::vec2(dx, 0.0));
+        }
+        if let Some(e) = sh.next_event() {
+            raw.events.push(e);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drain();
@@ -914,6 +968,13 @@ impl eframe::App for RadonApp {
                             &mut acts,
                         );
                     }
+                });
+        } else if self.section == Section::Settings {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.bg))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    self.settings_page(ui);
                 });
         } else {
             let text = self.section.planned();

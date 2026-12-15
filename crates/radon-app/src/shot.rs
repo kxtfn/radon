@@ -6,6 +6,7 @@
 //! `RADON_SHOT_THEME=dark|light`, `RADON_SHOT_SECTION=services`, `RADON_SHOT_LANG=ru|en`.
 //! Настройки пользователя в этом режиме не сохраняются, «одна копия» не проверяется.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,10 @@ pub struct Shot {
     pub theme: Option<String>,
     pub section: Option<String>,
     pub lang: Option<String>,
+    /// Перетащить правую границу столбца: (имя столбца, сдвиг в точках). `RADON_SHOT_DRAG=Status:60`
+    pub drag: Option<(String, f32)>,
+    drag_events: VecDeque<egui::Event>,
+    drag_started: bool,
     /// Сколько секунд работать до снимка (для поиска утечек), по умолчанию 4,5
     hold: f32,
     start: Instant,
@@ -38,6 +43,12 @@ impl Shot {
             theme: var("RADON_SHOT_THEME"),
             section: var("RADON_SHOT_SECTION"),
             lang: var("RADON_SHOT_LANG"),
+            drag: var("RADON_SHOT_DRAG").and_then(|v| {
+                let (c, d) = v.split_once(':')?;
+                Some((c.to_string(), d.parse().ok()?))
+            }),
+            drag_events: VecDeque::new(),
+            drag_started: false,
             hold: var("RADON_SHOT_HOLD").and_then(|v| v.parse().ok()).unwrap_or(4.5),
             start: Instant::now(),
             stage: 0,
@@ -81,6 +92,44 @@ impl Shot {
             _ => {}
         }
         false
+    }
+}
+
+impl Shot {
+    /// Пора ли начинать перетаскивание (данные уже есть, снимок ещё не сделан).
+    pub fn wants_drag(&self) -> Option<&(String, f32)> {
+        (self.stage == 1 && !self.drag_started && self.start.elapsed() >= Duration::from_millis(2500))
+            .then_some(self.drag.as_ref())
+            .flatten()
+    }
+
+    /// Нажать в `from`, провести за 8 кадров до `to`, отпустить.
+    pub fn start_drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+        use egui::{Event, Modifiers, PointerButton};
+        self.drag_started = true;
+        let e = &mut self.drag_events;
+        e.push_back(Event::PointerMoved(from));
+        e.push_back(Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        for k in 1..=8 {
+            e.push_back(Event::PointerMoved(from + (to - from) * (k as f32 / 8.0)));
+        }
+        e.push_back(Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+        e.push_back(Event::PointerMoved(to + egui::vec2(0.0, 200.0)));
+    }
+
+    /// Одно событие мыши на кадр.
+    pub fn next_event(&mut self) -> Option<egui::Event> {
+        self.drag_events.pop_front()
     }
 }
 
