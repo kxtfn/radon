@@ -2187,6 +2187,9 @@ fn rows(ui: &mut Ui, ed: &mut Ed, rows: Vec<Row>) {
     let indent = if ed.editing { GUTTER } else { 0.0 };
     let avail = ui.available_rect_before_wrap();
     let rect = Rect::from_min_max(pos2(avail.left() + indent, avail.top()), avail.max);
+    // Checkboxes are placed after the table, from this Ui: placed inside the table's Ui, left of
+    // its rect, they would widen it to the left, and each next row would start further left.
+    let mut checks: Vec<(Rect, &'static str, bool)> = Vec::new();
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(rect)
@@ -2210,16 +2213,22 @@ fn rows(ui: &mut Ui, ed: &mut Ed, rows: Vec<Row>) {
                 }
                 // Rows of one item (memory modules) share the checkbox on the first of them.
                 if ed.editing && r.item != last_item {
-                    let b = Rect::from_min_size(pos2(left - GUTTER, top), vec2(GUTTER, size::ROW));
-                    if ui.put(b, |ui: &mut Ui| widgets::check(ui, on, "", true)).clicked() {
-                        ed.flip(&format!("row.{}", r.item), true);
-                    }
+                    checks.push((
+                        Rect::from_min_size(pos2(left - GUTTER, top), vec2(GUTTER, size::ROW)),
+                        r.item,
+                        on,
+                    ));
                 }
                 last_item = r.item;
             }
             widgets::kv_bottom(ui);
         },
     );
+    for (b, item, on) in checks {
+        if ui.put(b, |ui: &mut Ui| widgets::check(ui, on, "", true)).clicked() {
+            ed.flip(&format!("row.{item}"), true);
+        }
+    }
 }
 
 /// A row of the bordered property table ([`widgets::kv_row`]); the response covers the row,
