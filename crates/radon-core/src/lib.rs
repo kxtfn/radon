@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 pub mod actions;
+pub mod apps;
 pub mod collector;
 pub mod details;
 pub mod fileinfo;

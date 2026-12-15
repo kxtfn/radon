@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod apps_ui;
 mod details_ui;
 mod fmt;
 mod glyphs;

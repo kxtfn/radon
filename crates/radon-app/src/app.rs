@@ -120,6 +120,7 @@ pub struct RadonApp {
     dns: Option<radon_core::net::Resolver>,
     net_hist: crate::net_ui::History,
     shot: Option<crate::shot::Shot>,
+    apps: crate::apps_ui::AppsPage,
 }
 
 impl RadonApp {
@@ -156,6 +157,7 @@ impl RadonApp {
             dns: None,
             net_hist: Default::default(),
             shot: crate::shot::Shot::from_env(),
+            apps: crate::apps_ui::AppsPage::new(&cc.egui_ctx),
         }
     }
 
@@ -373,7 +375,10 @@ impl RadonApp {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        let typing = ctx.memory(|m| m.focused()).is_some_and(|id| id == self.search_id);
+        let apps_search = self.apps.search_id();
+        let typing = ctx
+            .memory(|m| m.focused())
+            .is_some_and(|id| id == self.search_id || id == apps_search);
         let (find, refresh, del, space, up, down, esc) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::F),
@@ -1080,6 +1085,19 @@ impl eframe::App for RadonApp {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     self.settings_page(ui);
                 });
+        } else if self.section == Section::Apps {
+            let snap = self.snap.clone();
+            let mut go = None;
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.bg))
+                .show(ui, |ui| go = self.apps.show(ui, &snap, &mut self.icons));
+            if let Some(crate::apps_ui::AppsAction::GoToProcess(pid)) = go
+                && let Some(k) = self.snap.get(pid).map(|p| p.key())
+            {
+                self.section = Section::Processes;
+                self.select(k);
+                self.scroll_to = self.view.row_of(&self.snap, k);
+            }
         } else {
             let text = self.section.planned();
             egui::CentralPanel::default()
