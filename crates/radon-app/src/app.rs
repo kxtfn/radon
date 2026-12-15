@@ -377,10 +377,13 @@ impl RadonApp {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        let apps_search = self.apps.search_id();
-        let typing = ctx
-            .memory(|m| m.focused())
-            .is_some_and(|id| id == self.search_id || id == apps_search);
+        // Горячие клавиши раздела «Процессы». Другие разделы обрабатывают свои клавиши сами,
+        // поэтому здесь ничего не перехватываем, пока открыт другой раздел.
+        if self.section != Section::Processes {
+            return;
+        }
+        // Пока фокус в любом поле ввода, Пробел, Del и стрелки принадлежат полю.
+        let typing = ctx.text_edit_focused();
         let (find, refresh, del, space, up, down, esc) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::F),
@@ -977,10 +980,11 @@ fn interval_name(ms: u64) -> String {
 }
 
 impl eframe::App for RadonApp {
-    /// Не больше 60 кадров в секунду: vsync выключен, поэтому при движении мыши кадры шли бы
-    /// без ограничения. Сон потока процессор не тратит.
+    /// Не больше 30 кадров в секунду: анимаций нет, данные приходят раз в интервал, а наведение
+    /// и прокрутка выглядят мгновенными и при 30 кадрах. vsync выключен, поэтому без ограничения
+    /// кадры при движении мыши шли бы без предела. Сон потока процессор не тратит.
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        const FRAME: Duration = Duration::from_micros(16_667);
+        const FRAME: Duration = Duration::from_micros(33_333);
         let since = self.last_frame.elapsed();
         if since < FRAME {
             std::thread::sleep(FRAME - since);

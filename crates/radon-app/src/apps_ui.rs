@@ -252,11 +252,6 @@ impl AppsPage {
         }
     }
 
-    /// Id поля поиска: пока оно в фокусе, общие горячие клавиши окна не срабатывают.
-    pub fn search_id(&self) -> egui::Id {
-        self.search_id
-    }
-
     pub fn show(&mut self, ui: &mut egui::Ui, snap: &Snapshot, icons: &mut Icons) -> Option<AppsAction> {
         let ctx = ui.ctx().clone();
         let worker = self.worker.get_or_insert_with(|| {

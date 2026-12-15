@@ -175,7 +175,13 @@ pub fn setup(ctx: &egui::Context) {
         s.spacing.interact_size.y = size::CONTROL;
         s.spacing.menu_margin = Margin::same(4);
         s.interaction.selectable_labels = true;
+        // Как в диспетчере задач Windows: без анимаций и плавной прокрутки — всё меняется сразу,
+        // поэтому лишних кадров (и нагрузки) нет.
+        s.animation_time = 0.0;
+        s.scroll_animation = egui::style::ScrollAnimation::none();
     });
+    // Колесо мыши прокручивает ровно на три строки таблицы.
+    ctx.options_mut(|o| o.input_options.line_scroll_speed = 3.0 * (size::ROW + 1.0));
     ctx.style_mut_of(egui::Theme::Dark, |s| visuals(&mut s.visuals, &DARK, true));
     ctx.style_mut_of(egui::Theme::Light, |s| visuals(&mut s.visuals, &LIGHT, false));
 }
