@@ -250,13 +250,15 @@ impl State {
             let is_min = flags.minimized.load(Ordering::Relaxed);
             if !self.paused
                 && let Some(snap) = self.tick(flags)
+                // A minimized window does not draw, so nobody would take the snapshot out of
+                // the channel and they would pile up. Keep ticking (CPU deltas stay correct),
+                // but send nothing; the UI asks for a fresh one when it is restored.
+                && !is_min
             {
                 if tx.send(Arc::new(snap)).is_err() {
                     return;
                 }
-                if !is_min {
-                    notify();
-                }
+                notify();
             }
             let iv = if is_min {
                 self.interval.max(Duration::from_secs(5))

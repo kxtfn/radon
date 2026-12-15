@@ -128,6 +128,9 @@ pub struct RadonApp {
 
 impl RadonApp {
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings) -> Self {
+        if let Some(anon) = crate::shot::Anon::from_env() {
+            cc.egui_ctx.add_plugin(anon);
+        }
         theme::setup(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, settings.theme);
         let ctx = cc.egui_ctx.clone();
@@ -1017,7 +1020,10 @@ impl eframe::App for RadonApp {
         self.icons.poll(&ctx);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let flags = &self.collector.flags;
-        flags.minimized.store(minimized, Ordering::Relaxed);
+        if flags.minimized.swap(minimized, Ordering::Relaxed) && !minimized {
+            // Nothing was sent while minimized: get fresh data right away.
+            self.collector.send(Cmd::RefreshNow);
+        }
         let net_tab = self.section == Section::Processes && self.selected.is_some() && self.det_tab == Tab::Network;
         let net_col = self.section == Section::Processes && self.settings.columns.contains(&Col::Net);
         flags.want_traffic.store(net_tab || net_col, Ordering::Relaxed);
