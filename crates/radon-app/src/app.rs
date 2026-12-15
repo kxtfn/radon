@@ -1270,8 +1270,11 @@ impl eframe::App for RadonApp {
         let ctx = ui.ctx().clone();
         self.drain();
         self.icons.poll(&ctx);
-        // The System page keeps sampling in the background (not while minimized).
-        self.system.tick(&ctx, self.section == Section::System);
+        // The System page keeps sampling in the background (not while minimized). Process counts
+        // come from the process collector while it runs at a short interval.
+        let counts = (!self.paused && self.settings.interval_ms <= 2000 && !self.snap.procs.is_empty())
+            .then(|| (self.snap.procs.len(), self.snap.threads_total, self.snap.handles_total));
+        self.system.tick(&ctx, self.section == Section::System, counts);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let flags = &self.collector.flags;
         if flags.minimized.swap(minimized, Ordering::Relaxed) && !minimized {

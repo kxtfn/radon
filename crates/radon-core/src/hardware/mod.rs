@@ -107,9 +107,42 @@ const BACKGROUND_NOTIFY: u32 = 10;
 
 struct Shared {
     mode: AtomicU8,
+    /// Read process, thread and handle counts (the UI has no fresher ones of its own)
+    counts: AtomicBool,
     /// The thread is waiting for a wake-up
     sleeping: AtomicBool,
     interval_ms: AtomicU64,
+    /// CPU cycles of the thread: for the first start (static information and PDH setup) and in
+    /// total; the number of samples taken; the base CPU frequency (the cycle counter's rate), MHz
+    start_cpu: AtomicU64,
+    cpu: AtomicU64,
+    samples: AtomicU64,
+    mhz: AtomicU64,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn QueryThreadCycleTime(thread: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
+}
+
+/// CPU cycles used by the current thread: exact, unlike `GetThreadTimes`, which counts
+/// whole 15.6 ms clock ticks.
+fn thread_cycles() -> u64 {
+    let mut c = 0u64;
+    unsafe {
+        QueryThreadCycleTime(windows::Win32::System::Threading::GetCurrentThread().0, &mut c);
+    }
+    c
+}
+
+/// What the collecting thread has cost so far.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cost {
+    /// First start: static information and PDH setup, ms
+    pub start_ms: f64,
+    /// Everything, start included, ms
+    pub total_ms: f64,
+    pub samples: u64,
 }
 
 impl Shared {
@@ -133,8 +166,13 @@ impl HwWorker {
     pub fn spawn(interval: Duration, mode: Mode, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let shared = Arc::new(Shared {
             mode: AtomicU8::new(mode as u8),
+            counts: AtomicBool::new(true),
             sleeping: AtomicBool::new(false),
             interval_ms: AtomicU64::new(interval.as_millis().max(250) as u64),
+            start_cpu: AtomicU64::new(0),
+            cpu: AtomicU64::new(0),
+            samples: AtomicU64::new(0),
+            mhz: AtomicU64::new(0),
         });
         let (tx, rx) = channel();
         let (wake, wake_rx) = channel();
@@ -168,10 +206,27 @@ impl HwWorker {
         }
     }
 
+    /// Whether the thread should read process, thread and handle counts: `GetPerformanceInfo`
+    /// walks every process (3-4 ms), and the app's process collector already knows them.
+    pub fn set_counts_needed(&self, on: bool) {
+        self.shared.counts.store(on, Ordering::SeqCst);
+    }
+
     pub fn set_interval(&self, interval: Duration) {
         self.shared
             .interval_ms
             .store(interval.as_millis().max(250) as u64, Ordering::SeqCst);
+    }
+
+    pub fn cost(&self) -> Cost {
+        // The cycle counter runs at the base frequency (invariant TSC).
+        let khz = self.shared.mhz.load(Ordering::Relaxed).max(1) as f64 * 1000.0;
+        let ms = |v: &AtomicU64| v.load(Ordering::Relaxed) as f64 / khz;
+        Cost {
+            start_ms: ms(&self.shared.start_cpu),
+            total_ms: ms(&self.shared.cpu),
+            samples: self.shared.samples.load(Ordering::Relaxed),
+        }
     }
 
     pub fn try_recv(&self) -> Option<Msg> {
@@ -195,7 +250,7 @@ fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + 
             while wake.try_recv().is_ok() {}
             // After a pause the first sample is a reference point, otherwise it would average over the whole pause.
             if let Some(s) = &mut sampler {
-                s.sample(false);
+                s.sample(false, false);
             }
             continue;
         }
@@ -203,6 +258,8 @@ fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + 
             Some(s) => s,
             None => {
                 let (st, s) = Sampler::new();
+                sh.start_cpu.store(thread_cycles(), Ordering::Relaxed);
+                sh.mhz.store(s.st.cpu.base_mhz as u64, Ordering::Relaxed);
                 if tx.send(Msg::Static(st)).is_err() {
                     return;
                 }
@@ -222,7 +279,10 @@ fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + 
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
-        let sample = s.sample(sh.mode() != Mode::Visible);
+        let visible = sh.mode() == Mode::Visible;
+        let sample = s.sample(!visible, visible && sh.counts.load(Ordering::SeqCst));
+        sh.cpu.store(thread_cycles(), Ordering::Relaxed);
+        sh.samples.fetch_add(1, Ordering::Relaxed);
         if tx.send(Msg::Sample(Box::new(sample))).is_err() {
             return;
         }
@@ -297,16 +357,18 @@ impl Sampler {
             gpus: Vec::new(),
         };
         // Reference point for rate counters.
-        s.sample(false);
+        s.sample(false, true);
         (st, s)
     }
 
-    /// `light`: the section is not on screen, skip or thin out the expensive sources.
-    fn sample(&mut self, light: bool) -> Sample {
+    /// `light`: the section is not on screen, thin out the expensive sources.
+    /// `counts`: read process, thread and handle counts.
+    fn sample(&mut self, light: bool, counts: bool) -> Sample {
         self.q.collect();
-        // Process, thread and handle counts are only shown as figures, never graphed:
-        // `GetPerformanceInfo` walks every process (about 4 ms), so it is skipped in the background.
-        if !light || self.counts.is_none() {
+        // Process, thread and handle counts are only shown as figures, never graphed, and
+        // `GetPerformanceInfo` walks every process (3-4 ms): read them only when asked,
+        // otherwise repeat the last values.
+        if counts || self.counts.is_none() {
             let mut pi = PERFORMANCE_INFORMATION {
                 cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
                 ..Default::default()
@@ -350,19 +412,9 @@ impl Sampler {
 #[cfg(test)]
 mod cost {
     use super::*;
-    use windows::Win32::System::Threading::GetCurrentThread;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn QueryThreadCycleTime(thread: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
-    }
 
     fn cycles() -> u64 {
-        let mut c = 0u64;
-        unsafe {
-            QueryThreadCycleTime(GetCurrentThread().0, &mut c);
-        }
-        c
+        thread_cycles()
     }
 
     #[test]
@@ -386,18 +438,26 @@ mod cost {
             }
             println!("{name:<34} {:>8.0} us/sample", total as f64 / N as f64 / per_us);
         };
+        let c0 = cycles();
         let (st, mut s) = Sampler::new();
+        println!(
+            "start (static info, PDH setup)   {:>8.0} us once",
+            (cycles() - c0) as f64 / per_us
+        );
         println!(
             "gpus {} disks {} battery {}",
             st.gpus.len(),
             st.disks.len(),
             st.battery.is_some()
         );
-        measure("full sample (section visible)", &mut || {
-            s.sample(false);
+        measure("full sample (visible, with counts)", &mut || {
+            s.sample(false, true);
+        });
+        measure("visible sample (counts from the app)", &mut || {
+            s.sample(false, false);
         });
         measure("light sample (background)", &mut || {
-            s.sample(true);
+            s.sample(true, false);
         });
         measure("  PDH collect (CPU, memory, disk)", &mut || s.q.collect());
         measure("  PDH collect (GPU)", &mut || s.gq.collect());

@@ -379,6 +379,8 @@ pub struct SystemPage {
     show_hidden: bool,
     /// Scroll to this card (a click in the overview)
     scroll_to: Option<String>,
+    /// Process, thread and handle counts from the app's process collector, when it is running
+    counts: Option<(usize, u64, u64)>,
     /// When "Copy all" was pressed, to show "Copied" for a moment.
     copied: Option<Instant>,
     /// Snapshot debugging: scroll the page by this many points (`RADON_SHOT_SCROLL`).
@@ -401,6 +403,7 @@ impl SystemPage {
             editing: shot("RADON_SHOT_EDIT"),
             show_hidden: shot("RADON_SHOT_HIDDEN").is_some(),
             scroll_to: None,
+            counts: None,
             copied: None,
             shot_scroll: shot("RADON_SHOT_SCROLL").and_then(|v| v.parse().ok()),
         }
@@ -408,7 +411,10 @@ impl SystemPage {
 
     /// Every frame, whichever section is shown: keeps the sampling thread in step with the
     /// window (it sleeps while the window is minimized) and moves new samples into the history.
-    pub fn tick(&mut self, ctx: &egui::Context, visible: bool) {
+    /// `counts`: processes, threads and handles, if the app's process collector has fresh ones
+    /// (then the sampling thread does not count them itself).
+    pub fn tick(&mut self, ctx: &egui::Context, visible: bool, counts: Option<(usize, u64, u64)>) {
+        self.counts = counts;
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let mode = if minimized {
             Mode::Off
@@ -431,7 +437,26 @@ impl SystemPage {
             self.worker = Some(HwWorker::spawn(INTERVAL, mode, Arc::new(move || c.request_repaint())));
         }
         let Some(w) = &self.worker else { return };
+        // Snapshot debugging: RADON_SHOT_HWCOST=file.txt writes what the sampling thread has cost.
+        if let Some(path) = crate::shot::Shot::enabled()
+            .then(|| std::env::var_os("RADON_SHOT_HWCOST"))
+            .flatten()
+        {
+            let c = w.cost();
+            let per = (c.total_ms - c.start_ms) / c.samples.max(1) as f64;
+            let _ = std::fs::write(
+                path,
+                format!(
+                    "samples {}, start {:.1} ms, total {:.1} ms, {per:.2} ms per sample, counts from the app: {}\n",
+                    c.samples,
+                    c.start_ms,
+                    c.total_ms,
+                    self.counts.is_some()
+                ),
+            );
+        }
         w.set_mode(mode);
+        w.set_counts_needed(counts.is_none());
         while let Some(m) = w.try_recv() {
             match m {
                 Msg::Static(st) => self.st = Some(st),
@@ -447,7 +472,7 @@ impl SystemPage {
         if self.worker.is_none() {
             // The app did not call `tick` (it always does): start here.
             let ctx = ui.ctx().clone();
-            self.tick(&ctx, true);
+            self.tick(&ctx, true, None);
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         // Snapshot debugging: RADON_SHOT_COPY=file.txt writes "Copy all" there on every frame.
@@ -480,6 +505,7 @@ impl SystemPage {
         let v = View {
             st: &st,
             s: last,
+            counts: self.counts,
             h: &self.hist,
             span: self.span,
             right,
@@ -609,6 +635,8 @@ fn shot_mode(elapsed: Duration) -> Option<Mode> {
 struct View<'a> {
     st: &'a StaticInfo,
     s: &'a Sample,
+    /// Processes, threads, handles from the app, if fresher than the sample's
+    counts: Option<(usize, u64, u64)>,
     h: &'a History,
     span: Span,
     /// Time at the right edge of the graphs, [`tick_ms`]
@@ -1042,11 +1070,11 @@ impl View<'_> {
             scale: None,
             sub: String::new(),
         };
-        let tiles: Vec<Tile> = all.iter().filter_map(|c| self.tile(ui, c)).collect();
-        let hidden_cards: Vec<String> = all
+        // A hidden card has no tile either.
+        let tiles: Vec<Tile> = all
             .iter()
-            .filter(|c| !cx.layout.get(&c.card_key(), true))
-            .map(|c| c.id())
+            .filter(|c| cx.layout.get(&c.card_key(), true))
+            .filter_map(|c| self.tile(ui, c))
             .collect();
         card(ui, cx, head, |ui, ed| {
             let t = theme::t(ui);
@@ -1101,16 +1129,15 @@ impl View<'_> {
                     let plot_r = Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 27.0), r.max - vec2(1.0, 1.0));
                     plot(&p, plot_r, self.right, 60_000, std::slice::from_ref(line));
                 }
-                let hidden_card = hidden_cards.contains(&id);
                 if ed.editing {
                     let b = Rect::from_min_size(pos2(r.right() - 22.0, r.bottom() - 24.0), vec2(20.0, 24.0));
                     if ui.put(b, |ui: &mut Ui| widgets::check(ui, on, "", true)).clicked() {
                         ed.flip(item, true);
                     }
-                } else if resp.clicked() && !hidden_card {
-                    ed.goto = Some(id.clone());
-                }
-                if !ed.editing && !hidden_card {
+                } else {
+                    if resp.clicked() {
+                        ed.goto = Some(id.clone());
+                    }
                     resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 }
             }
@@ -1210,6 +1237,9 @@ impl View<'_> {
     fn cpu(&self, ui: &mut Ui, cx: &mut Cx) {
         let ci = &self.st.cpu;
         let s = &self.s.cpu;
+        let (procs, threads, handles) =
+            self.counts
+                .unwrap_or((s.processes as usize, s.threads as u64, s.handles as u64));
         let head = Head {
             card: Card::Cpu,
             title: l("CPU", "Процессор").into(),
@@ -1236,6 +1266,7 @@ impl View<'_> {
                     );
                     self.main_graph(
                         ui,
+                        84.0,
                         "",
                         &[
                             Line::new(&self.h.times, &self.h.cpu, c, 100.0, pct_f)
@@ -1254,9 +1285,9 @@ impl View<'_> {
                 &[
                     Fig::new("util", l("Utilization", "Загрузка"), fmt::pct(s.total)),
                     Fig::new("speed", l("Speed", "Частота"), s.mhz.map_or("—".into(), ghz)),
-                    Fig::new("processes", l("Processes", "Процессы"), fmt::num(s.processes as u64)),
-                    Fig::new("threads", l("Threads", "Потоки"), fmt::num(s.threads as u64)),
-                    Fig::new("handles", l("Handles", "Дескрипторы"), fmt::num(s.handles as u64)),
+                    Fig::new("processes", l("Processes", "Процессы"), fmt::num(procs as u64)),
+                    Fig::new("threads", l("Threads", "Потоки"), fmt::num(threads)),
+                    Fig::new("handles", l("Handles", "Дескрипторы"), fmt::num(handles)),
                     Fig::new("uptime", l("Uptime", "Время работы"), fmt::duration(self.s.uptime)).off(),
                 ],
             );
@@ -1356,6 +1387,7 @@ impl View<'_> {
                 |ui, _| {
                     self.main_graph(
                         ui,
+                        84.0,
                         &fmt::bytes(m.total),
                         &[
                             Line::new(&self.h.times, &self.h.mem_used, c, m.total as f32, bytes_f)
@@ -1723,6 +1755,7 @@ impl View<'_> {
                     ui.add_space(2.0);
                     self.main_graph(
                         ui,
+                        64.0,
                         &rate_f(top),
                         &[
                             Line::new(&self.h.times, &h.read, c, top, rate_f)
@@ -1830,6 +1863,7 @@ impl View<'_> {
                     let top = nice(peak * 8.0 / 1e6, 0.1) * 1e6 / 8.0;
                     self.main_graph(
                         ui,
+                        84.0,
                         &bits_f(top),
                         &[
                             Line::new(&self.h.times, &h.recv, c, top, bits_f)
@@ -1888,11 +1922,10 @@ impl View<'_> {
                 l("Charge graph", "График заряда"),
                 false,
                 |ui, _| {
-                    self.graph_top(
+                    self.graph(
                         ui,
                         52.0,
                         Some(l("Charge", "Заряд")),
-                        "100 %",
                         &[Line::new(&self.h.times, &self.h.battery, c, 100.0, pct_f).fill()],
                     );
                 },
@@ -2490,7 +2523,7 @@ fn plot(p: &Painter, inner: Rect, right: u64, span: u64, lines: &[Line]) {
 
 impl View<'_> {
     /// The main graph of a card: a legend with the top of the scale above it, the time axis below.
-    fn main_graph(&self, ui: &mut Ui, top: &str, lines: &[Line]) {
+    fn main_graph(&self, ui: &mut Ui, height: f32, top: &str, lines: &[Line]) {
         let t = theme::t(ui);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
@@ -2508,7 +2541,7 @@ impl View<'_> {
                 });
             }
         });
-        self.graph(ui, 84.0, None, lines);
+        self.graph(ui, height, None, lines);
         // Time axis: how far back the left edge is, and "now" at the right.
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
         let font = egui::FontId::proportional(10.5);
@@ -2519,13 +2552,13 @@ impl View<'_> {
         };
         ui.painter()
             .text(r.left_top(), egui::Align2::LEFT_TOP, left, font.clone(), t.faint);
-        let right = if self.now.saturating_sub(self.right) > 2000 {
-            lf!("{} ago", "{} назад", fmt::duration((self.now - self.right) / 1000))
-        } else {
-            l("now", "сейчас").to_string()
-        };
-        ui.painter()
-            .text(r.right_top(), egui::Align2::RIGHT_TOP, right, font, t.faint);
+        ui.painter().text(
+            r.right_top(),
+            egui::Align2::RIGHT_TOP,
+            l("now", "сейчас"),
+            font,
+            t.faint,
+        );
     }
 
     fn graph(&self, ui: &mut Ui, height: f32, title: Option<&str>, lines: &[Line]) {
