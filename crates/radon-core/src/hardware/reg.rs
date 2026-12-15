@@ -1,4 +1,4 @@
-//! Чтение строк и чисел из реестра.
+//! Reading strings and numbers from the registry.
 
 use windows::Win32::System::Registry::{HKEY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
 use windows::core::PCWSTR;

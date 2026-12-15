@@ -1,7 +1,7 @@
-//! Службы Windows: какие работают в каком процессе, полный список с настройками,
-//! действия (запуск, остановка, перезапуск, тип запуска) и журнал изменений для отмены.
+//! Windows services: which ones run in which process, the full list with settings,
+//! actions (start, stop, restart, startup type) and a change log used for undo.
 //!
-//! Всё здесь синхронное: интерфейс зовёт эти функции из своего фонового потока.
+//! Everything here is synchronous: the UI calls these functions from its background thread.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -32,13 +32,13 @@ pub type ActionResult = Result<(), String>;
 
 #[derive(Clone, Debug)]
 pub struct SvcRef {
-    /// Внутреннее имя (wuauserv)
+    /// Internal name (wuauserv)
     pub name: String,
-    /// Отображаемое имя (Центр обновления Windows)
+    /// Display name (Windows Update)
     pub display: String,
 }
 
-/// SC_HANDLE, который закрывается сам.
+/// An SC_HANDLE that closes itself.
 struct Sc(SC_HANDLE);
 
 impl Drop for Sc {
@@ -62,7 +62,7 @@ fn open_svc(scm: &Sc, name: &str, access: u32) -> Result<Sc, String> {
         .map_err(|e| err_text(&e))
 }
 
-/// Буфер с выравниванием 8 байт (структуры SCM содержат указатели).
+/// A buffer aligned to 8 bytes (SCM structures contain pointers).
 fn aligned(bytes: usize) -> Vec<u64> {
     vec![0u64; bytes.div_ceil(8).max(1)]
 }
@@ -71,7 +71,7 @@ fn as_bytes(buf: &mut [u64]) -> &mut [u8] {
     unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len() * 8) }
 }
 
-/// Все службы одним вызовом `EnumServicesStatusExW` (с продолжением, если буфер мал).
+/// All services in one `EnumServicesStatusExW` call (continues if the buffer is too small).
 fn enum_raw(
     scm: &Sc,
     kind: ENUM_SERVICE_TYPE,
@@ -100,7 +100,7 @@ fn enum_raw(
             match r {
                 Ok(()) => break,
                 Err(_) if needed > 0 => {
-                    // ERROR_MORE_DATA: увеличиваем буфер и продолжаем с resume.
+                    // ERROR_MORE_DATA: grow the buffer and continue from `resume`.
                     let want = (needed as usize).div_ceil(8) + 1024;
                     if want > buf.len() {
                         buf = vec![0; want];
@@ -112,7 +112,7 @@ fn enum_raw(
     }
 }
 
-/// PID → запущенные в нём службы.
+/// PID -> the services running inside it.
 pub fn running_by_pid() -> HashMap<u32, Vec<SvcRef>> {
     let mut map: HashMap<u32, Vec<SvcRef>> = HashMap::new();
     let Ok(scm) = open_scm(SC_MANAGER_ENUMERATE_SERVICE) else {
@@ -133,9 +133,9 @@ pub fn running_by_pid() -> HashMap<u32, Vec<SvcRef>> {
     map
 }
 
-// ───────────────────────────── Типы ─────────────────────────────
+// ───────────────────────────── Types ─────────────────────────────
 
-/// Биты типа службы (`dwServiceType`).
+/// Service type bits (`dwServiceType`).
 pub mod kind {
     pub const KERNEL_DRIVER: u32 = 0x1;
     pub const FS_DRIVER: u32 = 0x2;
@@ -151,14 +151,14 @@ pub enum StartType {
     Boot,
     System,
     Auto,
-    /// Автоматически, отложенный запуск
+    /// Automatic, delayed start
     Delayed,
     Manual,
     Disabled,
 }
 
 impl StartType {
-    /// Что можно выставить из интерфейса (у драйверов Boot/System не меняем).
+    /// What can be set from the UI (Boot/System drivers are left alone).
     pub const CHANGEABLE: [StartType; 4] = [
         StartType::Auto,
         StartType::Delayed,
@@ -166,7 +166,7 @@ impl StartType {
         StartType::Disabled,
     ];
 
-    /// Ключ для журнала.
+    /// Key for the log.
     pub fn key(self) -> &'static str {
         match self {
             StartType::Boot => "boot",
@@ -201,7 +201,7 @@ impl StartType {
         }
     }
 
-    /// Порядок сортировки: от «раньше всех» к «никогда».
+    /// Sort order: from "earliest" to "never".
     pub fn rank(self) -> u8 {
         match self {
             StartType::Boot => 0,
@@ -247,22 +247,22 @@ impl State {
         )
     }
 
-    /// Запущена (в том числе приостановлена или в переходе).
+    /// Running (including paused or in transition).
     pub fn is_active(self) -> bool {
         !matches!(self, State::Stopped | State::Unknown)
     }
 }
 
-/// Состояние службы из одного вызова `EnumServicesStatusExW`.
+/// Service state from a single `EnumServicesStatusExW` call.
 #[derive(Clone, Debug)]
 pub struct SvcStatus {
     pub name: String,
     pub display: String,
     pub state: State,
     pub pid: u32,
-    /// Биты [`kind`]
+    /// Bits of [`kind`]
     pub kind: u32,
-    /// Служба принимает команду «Остановить»
+    /// The service accepts the "Stop" command
     pub can_stop: bool,
 }
 
@@ -272,7 +272,7 @@ impl SvcStatus {
     }
 }
 
-/// Состояние всех служб (и драйверов, если `drivers`).
+/// State of all services (and drivers, if `drivers`).
 pub fn enum_status(drivers: bool) -> Result<Vec<SvcStatus>, String> {
     let scm = open_scm(SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE)?;
     Ok(enum_status_with(&scm, drivers))
@@ -299,7 +299,7 @@ fn enum_status_with(scm: &Sc, drivers: bool) -> Vec<SvcStatus> {
     out
 }
 
-// ───────────────────────────── Настройки ─────────────────────────────
+// ───────────────────────────── Settings ─────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerKind {
@@ -309,7 +309,7 @@ pub enum TriggerKind {
     FirewallPort,
     GroupPolicy,
     NetworkEndpoint,
-    /// Событие ETW или смена состояния системы
+    /// ETW event or a system state change
     Custom,
     Other(u32),
 }
@@ -317,7 +317,7 @@ pub enum TriggerKind {
 #[derive(Clone, Debug)]
 pub struct Trigger {
     pub kind: TriggerKind,
-    /// true — запускает службу, false — останавливает
+    /// true starts the service, false stops it
     pub start: bool,
 }
 
@@ -331,9 +331,9 @@ pub enum FailAction {
 
 #[derive(Clone, Debug, Default)]
 pub struct Failure {
-    /// Через сколько секунд без сбоев счётчик сбрасывается
+    /// Seconds without failures after which the counter resets
     pub reset_secs: u32,
-    /// Действие и задержка в мс для 1-го, 2-го и последующих сбоев
+    /// Action and delay in ms for the 1st, 2nd and subsequent failures
     pub actions: Vec<(FailAction, u32)>,
     pub command: String,
 }
@@ -342,20 +342,20 @@ pub struct Failure {
 pub struct SvcConfig {
     pub kind: u32,
     pub start: StartType,
-    /// 0 — игнорировать, 1 — обычный, 2 — серьёзный, 3 — критический
+    /// 0 = ignore, 1 = normal, 2 = severe, 3 = critical
     pub error_control: u32,
-    /// Командная строка, как записана в настройках
+    /// Command line as written in the settings
     pub binary: String,
-    /// Путь к исполняемому файлу (развёрнутый)
+    /// Path to the executable (expanded)
     pub image: String,
     pub group: String,
-    /// Зависимости: имена служб; группы — с префиксом '+'
+    /// Dependencies: service names; groups have a '+' prefix
     pub deps: Vec<String>,
     pub account: String,
     pub description: String,
     pub triggers: Vec<Trigger>,
     pub failure: Failure,
-    /// Настоящая DLL для служб внутри svchost
+    /// The real DLL for services hosted in svchost
     pub service_dll: Option<String>,
 }
 
@@ -374,7 +374,7 @@ unsafe fn config2(h: &Sc, level: SERVICE_CONFIG) -> Option<Vec<u64>> {
     }
 }
 
-/// Список строк, разделённых нулями и завершённых двумя нулями.
+/// List of strings separated by NULs and terminated by two NULs.
 unsafe fn multi_sz(p: *const u16) -> Vec<String> {
     let mut out = vec![];
     if p.is_null() {
@@ -486,14 +486,14 @@ fn config_of(scm: &Sc, name: &str) -> Result<SvcConfig, String> {
     }
 }
 
-/// Настройки одной службы.
+/// Settings of a single service.
 pub fn config(name: &str) -> Result<SvcConfig, String> {
     let scm = open_scm(SC_MANAGER_CONNECT)?;
     config_of(&scm, name)
 }
 
-/// Полный список: состояние и настройки всех служб (ключ настроек — имя в нижнем регистре).
-/// Около 300 служб читаются за 0,1–0,3 с, поэтому зовите из фонового потока.
+/// Full list: state and settings of all services (settings key is the lowercase name).
+/// About 300 services are read in 0.1-0.3 s, so call this from a background thread.
 pub fn load_all(drivers: bool) -> Result<(Vec<SvcStatus>, HashMap<String, SvcConfig>), String> {
     let scm = open_scm(SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE)?;
     let list = enum_status_with(&scm, drivers);
@@ -529,8 +529,8 @@ fn reg_string(subkey: &str, value: &str) -> Option<String> {
     (!s.trim().is_empty()).then(|| normalize_path(&s))
 }
 
-/// `ServiceDll` из `Services\<имя>\Parameters` (или прямо из ключа службы).
-/// У пользовательских служб (`CDPUserSvc_1a2b3`) — из ключа шаблона (`CDPUserSvc`).
+/// `ServiceDll` from `Services\<name>\Parameters` (or directly from the service key).
+/// For per-user services (`CDPUserSvc_1a2b3`), from the template key (`CDPUserSvc`).
 fn service_dll(name: &str, kind: u32) -> Option<String> {
     let mut names = vec![name.to_string()];
     if kind & kind::USER_INSTANCE != 0
@@ -548,7 +548,7 @@ fn windir() -> String {
     std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())
 }
 
-/// `%SystemRoot%\x` → `C:\Windows\x`. Неизвестные переменные остаются как есть.
+/// `%SystemRoot%\x` -> `C:\Windows\x`. Unknown variables are left as is.
 pub fn expand_env(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -583,7 +583,7 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
         .then(|| &s[prefix.len()..])
 }
 
-/// Путь из настроек службы → обычный путь: `\SystemRoot\…`, `system32\…`, `\??\C:\…`, переменные.
+/// Path from the service settings -> a regular path: `\SystemRoot\...`, `system32\...`, `\??\C:\...`, variables.
 pub fn normalize_path(p: &str) -> String {
     let p = expand_env(p.trim());
     let p = p.strip_prefix("\\??\\").unwrap_or(&p);
@@ -596,14 +596,14 @@ pub fn normalize_path(p: &str) -> String {
     p.to_string()
 }
 
-/// Исполняемый файл из командной строки службы: `"C:\a b\x.exe" /svc` → `C:\a b\x.exe`,
-/// `C:\Windows\system32\svchost.exe -k netsvcs` → `…\svchost.exe`.
+/// Executable from a service command line: `"C:\a b\x.exe" /svc` -> `C:\a b\x.exe`,
+/// `C:\Windows\system32\svchost.exe -k netsvcs` -> `...\svchost.exe`.
 pub fn image_path(cmd: &str) -> String {
     let s = cmd.trim();
     if let Some(rest) = s.strip_prefix('"') {
         return normalize_path(rest.split('"').next().unwrap_or(rest));
     }
-    // Нижний регистр только для ASCII — так индексы совпадают с исходной строкой.
+    // Lowercase ASCII only, so indices match the original string.
     let low = s.to_ascii_lowercase();
     for ext in [".exe", ".sys"] {
         if let Some(i) = low.find(ext) {
@@ -616,14 +616,14 @@ pub fn image_path(cmd: &str) -> String {
     normalize_path(s)
 }
 
-// ───────────────────────────── Зависимые ─────────────────────────────
+// ───────────────────────────── Dependents ─────────────────────────────
 
 unsafe fn dependents_of(h: &Sc, state: ENUM_SERVICE_STATE) -> Result<Vec<SvcRef>, String> {
     unsafe {
         let mut needed = 0u32;
         let mut count = 0u32;
         if EnumDependentServicesW(h.0, state, None, 0, &mut needed, &mut count).is_ok() {
-            return Ok(vec![]); // зависимых нет
+            return Ok(vec![]); // no dependents
         }
         if needed == 0 {
             return Err("EnumDependentServices failed".into());
@@ -649,15 +649,15 @@ unsafe fn dependents_of(h: &Sc, state: ENUM_SERVICE_STATE) -> Result<Vec<SvcRef>
     }
 }
 
-/// Запущенные службы, которые (прямо или через другие) зависят от `name`.
-/// Порядок — тот, в котором их нужно останавливать.
+/// Running services that depend on `name` (directly or through others).
+/// The order is the one in which they must be stopped.
 pub fn active_dependents(name: &str) -> Result<Vec<SvcRef>, String> {
     let scm = open_scm(SC_MANAGER_CONNECT)?;
     let h = open_svc(&scm, name, SERVICE_ENUMERATE_DEPENDENTS)?;
     unsafe { dependents_of(&h, SERVICE_ACTIVE) }
 }
 
-// ───────────────────────────── Действия ─────────────────────────────
+// ───────────────────────────── Actions ─────────────────────────────
 
 fn status_of(h: &Sc) -> Result<SERVICE_STATUS_PROCESS, String> {
     let mut st = SERVICE_STATUS_PROCESS::default();
@@ -718,8 +718,8 @@ fn stop_one(scm: &Sc, name: &str) -> ActionResult {
     wait_for(&h, State::Stopped)
 }
 
-/// Остановить службу. Запущенные зависимые службы останавливаются первыми.
-/// Возвращает остановленные зависимые (в порядке остановки).
+/// Stop a service. Running dependent services are stopped first.
+/// Returns the dependents that were stopped (in stop order).
 fn stop_with(scm: &Sc, name: &str) -> Result<Vec<SvcRef>, String> {
     let deps = {
         let h = open_svc(scm, name, SERVICE_ENUMERATE_DEPENDENTS)?;
@@ -742,7 +742,7 @@ pub fn stop(name: &str) -> ActionResult {
     stop_with(&scm, name).map(|_| ())
 }
 
-/// Остановить и снова запустить; зависимые службы, которые работали, запускаются обратно.
+/// Stop and start again; dependent services that were running are started back.
 pub fn restart(name: &str) -> ActionResult {
     let scm = open_scm(SC_MANAGER_CONNECT)?;
     let deps = stop_with(&scm, name)?;
@@ -820,7 +820,7 @@ fn apply_start(h: &Sc, old: StartType, new: StartType) -> ActionResult {
     match new {
         StartType::Delayed => set_delayed(h, true).map_err(|e| err_text(&e))?,
         StartType::Auto => set_delayed(h, false).map_err(|e| err_text(&e))?,
-        // Флаг «отложенный» у не-автоматических служб не действует, но снимаем его, чтобы не путал.
+        // The "delayed" flag has no effect on non-automatic services, but clear it so it doesn't confuse.
         _ if old == StartType::Delayed => {
             let _ = set_delayed(h, false);
         }
@@ -829,15 +829,15 @@ fn apply_start(h: &Sc, old: StartType, new: StartType) -> ActionResult {
     Ok(())
 }
 
-/// Итог смены типа запуска.
+/// Result of changing the startup type.
 #[derive(Clone, Debug)]
 pub struct Changed {
     pub old: StartType,
-    /// Тип изменён, но записать журнал не удалось
+    /// The type was changed, but writing the log failed
     pub log_error: Option<String>,
 }
 
-/// Сменить тип запуска и записать прежний в журнал действий. Нужны права администратора.
+/// Change the startup type and record the previous one in the action log. Requires administrator rights.
 pub fn set_start_type(name: &str, display: &str, new: StartType) -> Result<Changed, String> {
     set_start_type_in(&log_path(), name, display, new)
 }
@@ -868,14 +868,14 @@ fn change(log: &Path, name: &str, display: &str, new: StartType, action: &str) -
     })
 }
 
-// ───────────────────────────── Журнал действий ─────────────────────────────
+// ───────────────────────────── Action log ─────────────────────────────
 
-/// Запись журнала о смене типа запуска службы.
+/// Log entry about a service startup type change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LogEntry {
-    /// Местное время «2026-12-15 14:03:22»
+    /// Local time "2026-12-15 14:03:22"
     pub time: String,
-    /// "set" — изменение, "undo" — отмена предыдущего
+    /// "set" = a change, "undo" = reverting a previous one
     pub action: String,
     pub service: String,
     pub display: String,
@@ -885,7 +885,7 @@ pub struct LogEntry {
 
 const LOG_KIND: &str = "service_start_type";
 
-/// `%APPDATA%\Radon\actions.log` — общий журнал действий (JSON по строке на запись).
+/// `%APPDATA%\Radon\actions.log`: the shared action log (JSON, one record per line).
 pub fn log_path() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -956,7 +956,7 @@ fn skip_ws(it: &mut Chars) {
     }
 }
 
-/// Строка JSON после открывающей кавычки.
+/// JSON string after the opening quote.
 fn json_string(it: &mut Chars) -> Option<String> {
     let mut s = String::new();
     loop {
@@ -980,8 +980,8 @@ fn json_string(it: &mut Chars) -> Option<String> {
     }
 }
 
-/// Разбор плоского JSON-объекта: строковые поля забираем, остальные (числа, вложенные) пропускаем.
-/// Журнал общий с другими разделами, поэтому чужие строки не должны ломать разбор.
+/// Parse a flat JSON object: string fields are taken, the rest (numbers, nested) are skipped.
+/// The log is shared with other sections, so foreign lines must not break parsing.
 fn parse_flat(line: &str) -> Option<HashMap<String, String>> {
     let mut it = line.trim().chars().peekable();
     let mut map = HashMap::new();
@@ -1007,7 +1007,7 @@ fn parse_flat(line: &str) -> Option<HashMap<String, String>> {
             it.next();
             map.insert(key, json_string(&mut it)?);
         } else {
-            // Не строка: пропускаем до запятой или '}' на том же уровне.
+            // Not a string: skip to a comma or '}' at the same level.
             let mut depth = 0i32;
             loop {
                 match it.peek()? {
@@ -1042,15 +1042,15 @@ fn parse_entry(line: &str) -> Option<LogEntry> {
     })
 }
 
-/// Записи о службах из журнала, по порядку.
+/// Service entries from the log, in order.
 pub fn read_log(path: &Path) -> Vec<LogEntry> {
     std::fs::read_to_string(path)
         .map(|s| s.lines().filter_map(parse_entry).collect())
         .unwrap_or_default()
 }
 
-/// Последнее изменение, которое ещё не отменено. Отмены складываются как стек:
-/// каждая запись "undo" снимает одно предыдущее "set".
+/// The latest change that has not been undone yet. Undos stack up:
+/// each "undo" record cancels one earlier "set".
 pub fn undoable(entries: &[LogEntry]) -> Option<&LogEntry> {
     let mut skip = 0usize;
     for e in entries.iter().rev() {
@@ -1065,12 +1065,12 @@ pub fn undoable(entries: &[LogEntry]) -> Option<&LogEntry> {
     None
 }
 
-/// Что вернёт кнопка «Отменить последнее изменение».
+/// What the "Undo last change" button will return.
 pub fn last_change() -> Option<LogEntry> {
     undoable(&read_log(&log_path())).cloned()
 }
 
-/// Вернуть прежний тип запуска из последней неотменённой записи. Возвращает эту запись.
+/// Restore the previous startup type from the last non-undone record. Returns that record.
 pub fn undo_last() -> Result<LogEntry, String> {
     undo_last_in(&log_path())
 }
@@ -1082,7 +1082,7 @@ pub fn undo_last_in(log: &Path) -> Result<LogEntry, String> {
         .ok_or_else(|| "Nothing to undo".to_string())?;
     let r = change(log, &e.service, &e.display, e.old, "undo")?;
     if r.old == e.old {
-        // Тип уже был прежним (поменяли в другом месте): всё равно отмечаем отмену.
+        // The type was already the previous one (changed elsewhere): still mark it as undone.
         let entry = LogEntry {
             time: now_iso(),
             action: "undo".into(),
@@ -1138,7 +1138,7 @@ mod tests {
         };
         let a = e("set", "A", StartType::Manual, StartType::Disabled);
         assert_eq!(parse_entry(&to_json(&a)), Some(a.clone()));
-        // Чужие строки журнала пропускаются.
+        // Foreign log lines are skipped.
         assert_eq!(parse_entry("{\"kind\":\"startup\",\"x\":[1,{\"y\":2}],\"n\":3}"), None);
         assert_eq!(parse_entry("not json"), None);
 
@@ -1163,8 +1163,8 @@ mod tests {
         );
     }
 
-    /// Проверка записи на своей временной службе. Нужны права администратора и служба
-    /// `RadonTestSvc` (создаётся вручную:
+    /// Test of writing on a temporary service of its own. Requires administrator rights and the service
+    /// `RadonTestSvc` (created manually:
     /// `sc.exe create RadonTestSvc binPath= "C:\Windows\System32\cmd.exe /c exit" start= demand`).
     #[test]
     #[ignore]
@@ -1178,7 +1178,7 @@ mod tests {
             assert_eq!(config(name).unwrap().start, t);
         }
         assert_eq!(read_log(&log).len(), 3);
-        // Отмена по стеку: Disabled → Auto → Delayed → Manual.
+        // Undo follows the stack: Disabled -> Auto -> Delayed -> Manual.
         for want in [StartType::Auto, StartType::Delayed, StartType::Manual] {
             undo_last_in(&log).unwrap();
             assert_eq!(config(name).unwrap().start, want);

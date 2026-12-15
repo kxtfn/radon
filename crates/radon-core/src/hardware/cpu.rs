@@ -1,8 +1,8 @@
-//! Процессор: модель, ядра, кэш, загрузка по логическим ядрам и текущая частота.
+//! Processor: model, cores, cache, per-logical-core load and current frequency.
 //!
-//! Загрузка ядер — разница времён из `NtQuerySystemInformation(SystemProcessorPerformanceInformation)`
-//! (один вызов на все ядра). Частота — PDH `\Processor Information(_Total)\% Processor Performance`
-//! × базовая частота, как в стандартном диспетчере задач.
+//! Core load is the time difference from `NtQuerySystemInformation(SystemProcessorPerformanceInformation)`
+//! (one call for all cores). Frequency is PDH `\Processor Information(_Total)\% Processor Performance`
+//! x the base frequency, as in the standard Task Manager.
 
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessorPerformanceInformation};
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
@@ -14,14 +14,14 @@ use super::reg;
 #[derive(Clone, Debug, Default)]
 pub struct CpuInfo {
     pub name: String,
-    /// Базовая частота, МГц (из реестра, `~MHz`)
+    /// Base frequency, MHz (from the registry, `~MHz`)
     pub base_mhz: u32,
     pub sockets: u32,
     pub cores: u32,
     pub threads: u32,
-    /// Гибридный процессор: (производительные, энергоэффективные) ядра
+    /// Hybrid processor: (performance, efficiency) cores
     pub hybrid: Option<(u32, u32)>,
-    /// Суммарный объём кэша по уровням, байт
+    /// Total cache size per level, bytes
     pub l1: u64,
     pub l2: u64,
     pub l3: u64,
@@ -29,11 +29,11 @@ pub struct CpuInfo {
 
 #[derive(Clone, Debug, Default)]
 pub struct CpuSample {
-    /// Общая загрузка, %
+    /// Total load, %
     pub total: f32,
-    /// Загрузка логических ядер, %
+    /// Logical core load, %
     pub cores: Vec<f32>,
-    /// Текущая частота, МГц
+    /// Current frequency, MHz
     pub mhz: Option<f32>,
     pub processes: u32,
     pub threads: u32,
@@ -54,7 +54,7 @@ pub fn info() -> CpuInfo {
     ci
 }
 
-/// Ядра, потоки, сокеты и кэш из `GetLogicalProcessorInformationEx(RelationAll)`.
+/// Cores, threads, sockets and cache from `GetLogicalProcessorInformationEx(RelationAll)`.
 fn topology(ci: &mut CpuInfo) {
     let mut len = 0u32;
     unsafe {
@@ -116,7 +116,7 @@ fn topology(ci: &mut CpuInfo) {
     }
 }
 
-/// SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION: Idle, Kernel (вместе с Idle), User, Dpc, Interrupt, счётчик.
+/// SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION: Idle, Kernel (includes Idle), User, Dpc, Interrupt, counter.
 const PERF_SIZE: usize = 48;
 
 pub(crate) struct CpuSampler {
@@ -129,7 +129,7 @@ impl CpuSampler {
     pub fn new(q: &mut Query, threads: u32) -> Self {
         Self {
             prev: Vec::new(),
-            // Длина буфера должна быть кратна размеру записи, иначе вызов вернёт ошибку.
+            // The buffer length must be a multiple of the record size, otherwise the call returns an error.
             buf: vec![0; threads.max(1) as usize * PERF_SIZE / 8],
             perf: q.add("\\Processor Information(_Total)\\% Processor Performance"),
         }
@@ -152,7 +152,7 @@ impl CpuSampler {
             let now: Vec<(i64, i64)> = (0..n)
                 .map(|i| {
                     let r = &raw[i * 6..i * 6 + 6];
-                    // (простой, всего): Kernel уже включает Idle
+                    // (idle, total): Kernel already includes Idle
                     (r[0], r[1] + r[2])
                 })
                 .collect();

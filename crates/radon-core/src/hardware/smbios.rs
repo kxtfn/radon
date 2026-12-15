@@ -1,25 +1,25 @@
-//! Таблица SMBIOS через `GetSystemFirmwareTable('RSMB')`: модули памяти (тип 17),
-//! компьютер (тип 1), материнская плата (тип 2) и BIOS (тип 0). Без WMI и без прав администратора.
+//! SMBIOS table via `GetSystemFirmwareTable('RSMB')`: memory modules (type 17),
+//! computer (type 1), motherboard (type 2) and BIOS (type 0). No WMI and no administrator rights.
 
 use windows::Win32::System::SystemInformation::{FIRMWARE_TABLE_PROVIDER, GetSystemFirmwareTable};
 
-/// Модуль памяти.
+/// Memory module.
 #[derive(Clone, Debug, Default)]
 pub struct MemModule {
-    /// Разъём, например «DIMM A» или «ChannelA-DIMM0»
+    /// Slot, for example "DIMM A" or "ChannelA-DIMM0"
     pub slot: String,
     pub bank: String,
-    /// Байт
+    /// Bytes
     pub size: u64,
-    /// «DDR4», «LPDDR5»…
+    /// "DDR4", "LPDDR5"...
     pub kind: String,
-    /// Паспортная скорость, МТ/с
+    /// Rated speed, MT/s
     pub speed: u32,
-    /// Настроенная скорость, МТ/с
+    /// Configured speed, MT/s
     pub configured: u32,
     pub manufacturer: String,
     pub part: String,
-    /// «SODIMM», «DIMM»…
+    /// "SODIMM", "DIMM"...
     pub form: String,
 }
 
@@ -37,14 +37,14 @@ pub struct Board {
 #[derive(Clone, Debug, Default)]
 pub struct Smbios {
     pub modules: Vec<MemModule>,
-    /// Сколько всего разъёмов памяти (вместе с пустыми)
+    /// Total number of memory slots (including empty ones)
     pub slots: usize,
     pub board: Board,
 }
 
 pub fn read() -> Smbios {
     let raw = table();
-    // RawSMBIOSData: Used20CallingMethod, Major, Minor, DmiRevision, Length (u32), данные.
+    // RawSMBIOSData: Used20CallingMethod, Major, Minor, DmiRevision, Length (u32), data.
     if raw.len() < 8 {
         return Smbios::default();
     }
@@ -82,7 +82,7 @@ impl Structure<'_> {
     fn dword(&self, o: usize) -> Option<u32> {
         self.f.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
     }
-    /// Строка по номеру из байта `o` (нумерация с 1); заглушки производителей отбрасываются.
+    /// String by index from byte `o` (numbered from 1); vendor placeholders are discarded.
     fn str(&self, o: usize) -> String {
         let Some(i) = self.byte(o).filter(|i| *i > 0) else {
             return String::new();
@@ -122,7 +122,7 @@ fn structures(data: &[u8]) -> Vec<Structure<'_>> {
             break;
         }
         let f = &data[off..off + len];
-        // Строки идут после форматированной части, конец набора — два нуля подряд.
+        // Strings follow the formatted part; the set ends with two consecutive zeros.
         let mut p = off + len;
         let mut strings = Vec::new();
         loop {
@@ -134,7 +134,7 @@ fn structures(data: &[u8]) -> Vec<Structure<'_>> {
                 break;
             }
             if p == start {
-                // Пустая строка: либо конец набора (второй ноль), либо набор пуст.
+                // Empty string: either the end of the set (the second zero) or the set is empty.
                 p += 1;
                 if strings.is_empty() && p < data.len() && data[p] == 0 {
                     p += 1;
@@ -238,7 +238,7 @@ fn form_factor(f: u8) -> &'static str {
     }
 }
 
-/// Некоторые BIOS пишут вместо производителя код JEDEC («80CE», «859B…»).
+/// Some BIOSes write a JEDEC code ("80CE", "859B...") instead of the manufacturer.
 fn vendor(s: &str) -> String {
     let hex = s.len() >= 4 && s.chars().all(|c| c.is_ascii_hexdigit());
     if !hex {
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn parses_strings_and_modules() {
-        // Тип 17, длина 0x22, строки: «DIMM A», «BANK 0», «80CE000080CE», «M471A1K43DB1».
+        // Type 17, length 0x22, strings: "DIMM A", "BANK 0", "80CE000080CE", "M471A1K43DB1".
         let mut f = vec![0u8; 0x22];
         f[0] = 17;
         f[1] = 0x22;
@@ -287,7 +287,7 @@ mod tests {
             data.push(0);
         }
         data.push(0);
-        // Тип 127 — конец таблицы, без строк.
+        // Type 127 is the end of the table, no strings.
         data.extend_from_slice(&[127, 4, 0, 0, 0, 0]);
         let sm = parse(&data);
         assert_eq!(sm.slots, 1);

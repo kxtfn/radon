@@ -1,12 +1,12 @@
-//! Видеокарты: названия и память из DXGI, загрузка движков и занятая видеопамять из PDH
-//! (подходит для любого производителя). Температура и частоты — из ядра графики Windows
-//! (`D3DKMTQueryAdapterInfo`, как в стандартном диспетчере задач). NVML (библиотека NVIDIA)
-//! загружается, только если драйвер NVIDIA не отдал температуру через WDDM: сама библиотека
-//! занимает около 14 МБ и не освобождает их даже после выгрузки.
+//! Graphics cards: names and memory from DXGI, engine load and used video memory from PDH
+//! (works for any vendor). Temperature and clocks come from the Windows graphics kernel
+//! (`D3DKMTQueryAdapterInfo`, as in the standard Task Manager). NVML (the NVIDIA library)
+//! is loaded only if the NVIDIA driver did not report a temperature via WDDM: the library itself
+//! takes about 14 MB and does not release it even after unloading.
 //!
-//! Дискретная видеокарта ноутбука в простое полностью выключается, и запрос датчиков может
-//! её разбудить. Поэтому датчики дискретной карты читаются только тогда, когда она и так
-//! работает (есть нагрузка или занятая видеопамять).
+//! A laptop's discrete GPU is fully powered off when idle, and a sensor query may
+//! wake it up. So the discrete card's sensors are read only when it is already
+//! active (there is load or used video memory).
 
 use std::collections::HashMap;
 
@@ -18,26 +18,26 @@ use super::nvml::Nvml;
 use super::pdh::{Counter, Query};
 use crate::util::from_wide;
 
-/// Типы движков, для которых рисуются графики.
+/// Engine types for which graphs are drawn.
 pub const ENGINES: [&str; 4] = ["3D", "Copy", "VideoDecode", "VideoEncode"];
 
 const VENDOR_NVIDIA: u32 = 0x10DE;
 const VENDOR_MICROSOFT: u32 = 0x1414;
 const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
-/// Видеокарта с собственной памятью от 256 МБ считается дискретной (у встроенных — 0–128 МБ).
+/// A card with 256 MB or more of its own memory is considered discrete (integrated ones have 0-128 MB).
 const DISCRETE_VRAM: u64 = 256 << 20;
 
 #[derive(Clone, Debug, Default)]
 pub struct GpuInfo {
     pub name: String,
     pub vendor: u32,
-    /// LUID адаптера: по нему сопоставляются экземпляры счётчиков PDH
+    /// Adapter LUID: used to match PDH counter instances
     pub luid: u64,
-    /// Выделенная видеопамять, байт
+    /// Dedicated video memory, bytes
     pub dedicated: u64,
-    /// Общая (системная) память, доступная видеокарте, байт
+    /// Shared (system) memory available to the GPU, bytes
     pub shared: u64,
-    /// Версия драйвера, как её показывает Windows («31.0.15.3667»)
+    /// Driver version as Windows shows it ("31.0.15.3667")
     pub driver: Option<String>,
 }
 
@@ -46,7 +46,7 @@ impl GpuInfo {
         self.vendor == VENDOR_NVIDIA
     }
 
-    /// Версия драйвера NVIDIA в привычном виде: 31.0.15.3667 → «536.67».
+    /// NVIDIA driver version in the familiar form: 31.0.15.3667 -> "536.67".
     pub fn nvidia_driver(&self) -> Option<String> {
         if !self.is_nvidia() {
             return None;
@@ -63,28 +63,28 @@ impl GpuInfo {
 
 #[derive(Clone, Debug, Default)]
 pub struct GpuSample {
-    /// Загрузка движков из [`ENGINES`], %
+    /// Engine load from [`ENGINES`], %
     pub engines: [f32; 4],
-    /// Общая загрузка — максимум по всем движкам, %
+    /// Overall load: the maximum across all engines, %
     pub total: f32,
     pub dedicated_used: Option<u64>,
     pub shared_used: Option<u64>,
     /// °C
     pub temp: Option<f32>,
-    /// Частота ядра и памяти, МГц
+    /// Core and memory clocks, MHz
     pub clock: Option<u32>,
     pub mem_clock: Option<u32>,
-    /// Вентилятор: об/мин или % (NVML)
+    /// Fan: RPM or % (NVML)
     pub fan_rpm: Option<u32>,
     pub fan_pct: Option<u32>,
-    /// Потребление: Вт (NVML) или % от предела мощности (WDDM)
+    /// Power draw: W (NVML) or % of the power limit (WDDM)
     pub power_w: Option<f32>,
     pub power_pct: Option<f32>,
-    /// Дискретная видеокарта простаивает: датчики не читались, чтобы её не будить
+    /// The discrete GPU is idle: sensors were not read so as not to wake it
     pub asleep: bool,
 }
 
-/// Аппаратные видеокарты через DXGI (без программного «Microsoft Basic Render Driver»).
+/// Hardware GPUs via DXGI (without the software "Microsoft Basic Render Driver").
 pub fn adapters() -> Vec<GpuInfo> {
     let mut out = Vec::new();
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
@@ -134,9 +134,9 @@ pub(crate) struct GpuSampler {
     engine: Option<Counter>,
     dedicated: Option<Counter>,
     shared: Option<Counter>,
-    /// (видеокарта, номер движка) → (тип из ENGINES или -1, сумма по процессам)
+    /// (GPU, engine index) -> (type from ENGINES or -1, sum across processes)
     acc: HashMap<(usize, u32), (i8, f64)>,
-    /// Открываются при первом чтении датчиков; None внутри — не удалось
+    /// Opened on the first sensor read; None inside means it failed
     kmt: Vec<Option<Option<KmtAdapter>>>,
     nvml: NvState,
 }
@@ -213,12 +213,12 @@ impl GpuSampler {
             if !gi.is_nvidia() || g.temp.is_some() {
                 continue;
             }
-            // Запасной путь для старых драйверов NVIDIA.
+            // Fallback path for old NVIDIA drivers.
             if let NvState::NotTried = self.nvml {
                 self.nvml = Nvml::load().map_or(NvState::Failed, NvState::Loaded);
             }
             let NvState::Loaded(nv) = &mut self.nvml else { continue };
-            // Сопоставление по названию; если не вышло — по порядку среди карт NVIDIA.
+            // Match by name; if that fails, by order among the NVIDIA cards.
             let dev = nv
                 .devices
                 .iter()
@@ -238,7 +238,7 @@ impl GpuSampler {
     }
 }
 
-/// `…luid_0x00000000_0x0000D1B5_…` → 0x00000000_0000D1B5.
+/// `...luid_0x00000000_0x0000D1B5_...` -> 0x00000000_0000D1B5.
 fn parse_luid(name: &str) -> Option<u64> {
     let rest = &name[name.find("luid_0x")? + 7..];
     let hi = u32::from_str_radix(rest.get(..8)?, 16).ok()?;
@@ -246,7 +246,7 @@ fn parse_luid(name: &str) -> Option<u64> {
     Some(((hi as u64) << 32) | lo as u64)
 }
 
-/// `…_eng_3_engtype_3D` → 3.
+/// `..._eng_3_engtype_3D` -> 3.
 fn parse_engine(name: &str) -> Option<u32> {
     let rest = &name[name.find("_eng_")? + 5..];
     rest.split('_').next()?.parse().ok()

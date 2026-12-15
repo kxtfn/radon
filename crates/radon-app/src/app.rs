@@ -1159,7 +1159,7 @@ impl eframe::App for RadonApp {
                 } else {
                     lf!("End “{}”?", "Завершить «{}»?", c.name)
                 };
-                ui.label(RichText::new(title).strong());
+                ui.label(RichText::new(title).font(theme::semibold(13.5)));
                 ui.add_space(6.0);
                 if c.critical {
                     ui.label(
@@ -1173,10 +1173,10 @@ impl eframe::App for RadonApp {
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button(l("End", "Завершить")).clicked() {
+                    if widgets::tool_button(ui, None, Some(l("End", "Завершить")), true, false).clicked() {
                         decision = Some(true);
                     }
-                    if ui.button(l("Cancel", "Отмена")).clicked() {
+                    if widgets::tool_button(ui, None, Some(l("Cancel", "Отмена")), false, false).clicked() {
                         decision = Some(false);
                     }
                 });

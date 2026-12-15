@@ -1,7 +1,7 @@
-//! Сетевые адаптеры: активные физические подключения, скорость линка, IPv4 и трафик.
+//! Network adapters: active physical connections, link speed, IPv4 and traffic.
 //!
-//! Список адаптеров (`GetIfTable2`) и адреса (`GetAdaptersAddresses`) обновляются раз в
-//! 10 замеров; на каждом замере — только `GetIfEntry2` для уже найденных адаптеров.
+//! The adapter list (`GetIfTable2`) and addresses (`GetAdaptersAddresses`) are refreshed every
+//! 10 samples; on each sample only `GetIfEntry2` is called for the adapters already found.
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -37,15 +37,15 @@ pub enum NetKind {
 #[derive(Clone, Debug)]
 pub struct NetSample {
     pub luid: u64,
-    /// «Wi-Fi», «Ethernet»
+    /// "Wi-Fi", "Ethernet"
     pub name: Arc<str>,
-    /// Модель адаптера
+    /// Adapter model
     pub description: Arc<str>,
     pub kind: NetKind,
-    /// Скорость линка, бит/с (большая из приёма и передачи)
+    /// Link speed, bit/s (the larger of receive and transmit)
     pub link: u64,
     pub ipv4: Option<Arc<str>>,
-    /// Байт/с
+    /// Bytes/s
     pub send: u64,
     pub recv: u64,
 }
@@ -113,7 +113,7 @@ impl NetSampler {
         out
     }
 
-    /// Перечитать список адаптеров и их адреса; прежние счётчики сохраняются.
+    /// Re-read the adapter list and their addresses; previous counters are kept.
     fn refresh(&mut self) {
         let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
         if unsafe { GetIfTable2(&mut table) }.is_err() || table.is_null() {
@@ -151,7 +151,7 @@ impl NetSampler {
     }
 }
 
-/// Первый IPv4-адрес каждого адаптера.
+/// First IPv4 address of each adapter.
 fn ipv4_addresses() -> HashMap<u64, Arc<str>> {
     let mut out = HashMap::new();
     let flags =
@@ -163,7 +163,7 @@ fn ipv4_addresses() -> HashMap<u64, Arc<str>> {
         let r = unsafe { GetAdaptersAddresses(AF_INET, flags, None, Some(buf.as_mut_ptr().cast()), &mut size) };
         match r {
             0 => break,
-            111 => continue, // ERROR_BUFFER_OVERFLOW: размер уже обновлён
+            111 => continue, // ERROR_BUFFER_OVERFLOW: the size has already been updated
             _ => return out,
         }
     }

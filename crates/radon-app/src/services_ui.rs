@@ -1,9 +1,9 @@
-//! Раздел «Службы»: таблица служб, панель подробностей с объяснением из базы знаний,
-//! действия (запуск, остановка, тип запуска) с подтверждением и отменой.
+//! The Services section: the services table, a details panel with explanations from the knowledge base,
+//! and actions (start, stop, startup type) with confirmation and undo.
 //!
-//! Лёгкость: пока раздел не открыт, ничего не читается и поток не создаётся. Полные настройки
-//! служб читаются в фоне при первом открытии и по кнопке «Обновить»; состояние — одним вызовом
-//! `EnumServicesStatusExW` раз в 2 с и только пока раздел на экране.
+//! Lightness: until the section is opened nothing is read and no thread is created. Full service
+//! settings are read in the background on first open and on "Refresh"; the state is read with one
+//! `EnumServicesStatusExW` call every 2 s, and only while the section is on screen.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -25,14 +25,14 @@ use crate::widgets;
 
 const STATUS_EVERY: Duration = Duration::from_secs(2);
 
-// ───────────────────────────── Фоновый поток ─────────────────────────────
+// ───────────────────────────── Background thread ─────────────────────────────
 
 enum Req {
     Load {
         drivers: bool,
     },
-    /// `loud` — разбудить интерфейс по ответу (после действия); плановое обновление тихое
-    /// и показывается на ближайшем кадре, чтобы не рисовать лишние кадры.
+    /// `loud`: wake the UI when the answer arrives (after an action). Scheduled updates are quiet
+    /// and show up on the next frame, so no extra frames are drawn.
     Status {
         drivers: bool,
         loud: bool,
@@ -60,7 +60,7 @@ enum Msg {
         cfg: HashMap<String, SvcConfig>,
         last: Option<LogEntry>,
         drivers: bool,
-        /// Имена драйверов (нижний регистр), когда они не показаны в списке: для подписей в зависимостях
+        /// Driver names (lowercase) when drivers are not in the list: used to label dependencies
         driver_names: HashSet<String>,
     },
     Status {
@@ -128,10 +128,10 @@ impl Worker {
         std::thread::Builder::new()
             .name("radon-services".into())
             .spawn(move || {
-                // База знаний разбирается один раз за работу программы, при первом открытии раздела.
+                // The knowledge base is parsed once per run, when the section is first opened.
                 let mut kb: Option<Arc<Kb>> = None;
                 while let Ok(first) = req_rx.recv() {
-                    // Несколько одинаковых запросов состояния подряд — достаточно одного.
+                    // Several state requests in a row: one is enough.
                     let mut batch = vec![first];
                     batch.extend(req_rx.try_iter());
                     let last_status = batch.iter().rposition(|r| matches!(r, Req::Status { .. }));
@@ -196,7 +196,7 @@ impl Worker {
         Self { tx, out, rx, notify }
     }
 
-    /// Действие — в отдельном потоке: остановка может ждать до 30 с, а состояние должно обновляться.
+    /// Actions run on their own thread: a stop can wait up to 30 s, and the state must keep updating.
     fn act(&self, name: String, display: String, op: Op) {
         let out = self.out.clone();
         let notify = self.notify.clone();
@@ -219,7 +219,7 @@ impl Worker {
     }
 }
 
-// ───────────────────────────── Страница ─────────────────────────────
+// ───────────────────────────── Page ─────────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SCol {
@@ -308,10 +308,10 @@ pub struct ServicesPage {
     kb: Option<Arc<Kb>>,
     list: Vec<SvcStatus>,
     cfg: HashMap<String, SvcConfig>,
-    /// Список уже получен (хотя бы раз)
+    /// The list has been received (at least once)
     loaded: bool,
     loading: bool,
-    /// С драйверами ли сейчас список
+    /// Whether the current list includes drivers
     list_drivers: bool,
     status_pending: bool,
     last_status: Option<Instant>,
@@ -343,7 +343,7 @@ pub struct ServicesPage {
     table_frames: u8,
 }
 
-/// Отладочный снимок: что выбрать и показать (переменные `RADON_SHOT_*`).
+/// Debug snapshot: what to select and show (`RADON_SHOT_*` variables).
 struct ShotPlan {
     select: Option<String>,
     confirm: Option<String>,
@@ -356,7 +356,7 @@ impl Default for ServicesPage {
 }
 
 impl ServicesPage {
-    /// Ничего не читает: поток и данные появляются при первом показе раздела.
+    /// Reads nothing: the thread and the data appear when the section is first shown.
     pub fn new() -> Self {
         Self {
             w: None,
@@ -397,7 +397,7 @@ impl ServicesPage {
     fn send(&mut self, ctx: &egui::Context, req: Req) {
         let w = self.w.get_or_insert_with(|| Worker::spawn(ctx));
         if let Err(e) = w.tx.send(req) {
-            // Поток упал (паника): создаём заново и повторяем.
+            // The thread died (panic): create it again and retry.
             let w = Worker::spawn(ctx);
             let _ = w.tx.send(e.0);
             self.w = Some(w);
@@ -442,7 +442,7 @@ impl ServicesPage {
         }
     }
 
-    /// Выбрать службу по ссылке (зависимости): снять фильтры, если она скрыта, и прокрутить к ней.
+    /// Select a service from a link (dependencies): clear the filters if it is hidden, and scroll to it.
     fn navigate(&mut self, ctx: &egui::Context, name: &str) {
         if self.status(name).is_none() {
             self.message = Some((
@@ -479,7 +479,7 @@ impl ServicesPage {
                         self.kb = kb;
                     }
                     if drivers != self.drivers {
-                        continue; // переключили «Драйверы», пока читали: ждём следующий ответ
+                        continue; // "Drivers" was toggled while reading: wait for the next answer
                     }
                     self.list = list;
                     self.cfg = cfg;
@@ -521,7 +521,7 @@ impl ServicesPage {
                 Msg::Done { name, op, result, last } => {
                     self.busy = None;
                     self.last = last;
-                    // У отмены имя службы приходит в результате.
+                    // For undo, the service name comes in the result.
                     let target = match (&op, &result) {
                         (Op::Undo, Ok(Some(n))) => n.clone(),
                         _ => name.clone(),
@@ -559,7 +559,7 @@ impl ServicesPage {
                         }
                         Err(e) => (format!("{display}: {}", core_text(&e)), true, Instant::now()),
                     });
-                    // Обновить настройки затронутой службы и состояние всех.
+                    // Refresh the settings of the affected service and the state of all.
                     if !target.is_empty() {
                         self.send(ctx, Req::Config(target));
                     }
@@ -619,7 +619,7 @@ impl ServicesPage {
         }
     }
 
-    /// Показ раздела. Возвращает PID, если нажали «Перейти к процессу».
+    /// Shows the section. Returns a PID if "Go to process" was clicked.
     pub fn show(&mut self, ui: &mut egui::Ui, icons: &mut Icons, elevated: bool) -> Option<u32> {
         let ctx = ui.ctx().clone();
         self.shot_plan(&ctx);
@@ -628,9 +628,9 @@ impl ServicesPage {
         }
         self.drain(&ctx);
         self.shot_apply(&ctx);
-        // Состояние — раз в 2 с и только пока раздел виден (этот код выполняется только тогда).
-        // Ответ приходит тихо и показывается на ближайшем кадре (их и так рисует обновление процессов);
-        // запасной таймер — на случай, если других кадров нет (пауза).
+        // State: every 2 s and only while the section is visible (this code runs only then).
+        // The answer arrives quietly and shows up on the next frame (process updates draw frames anyway);
+        // the fallback timer covers the case when there are no other frames (paused).
         if self.loaded && !self.loading {
             let due = self.last_status.is_none_or(|t| t.elapsed() >= STATUS_EVERY);
             if due && !self.status_pending {
@@ -656,7 +656,8 @@ impl ServicesPage {
         if let Some(name) = self.selected.clone() {
             egui::Panel::right("svc-details")
                 .resizable(true)
-                .default_size(size::DETAILS + 24.0) // русские вкладки шире
+                // Russian tab names are wider: the whole tab strip must fit.
+                .default_size(if is_ru() { 420.0 } else { size::DETAILS + 24.0 })
                 .size_range(280.0..=760.0)
                 .frame(egui::Frame::new().fill(t.panel))
                 .show(ui, |ui| {
@@ -665,8 +666,8 @@ impl ServicesPage {
                     }
                 });
         }
-        // Панель справа сдвигает только курсор родителя, поэтому остальное рисуем
-        // в явно заданном прямоугольнике слева от неё.
+        // The right panel only moves the parent's cursor, so the rest is drawn
+        // in an explicit rectangle to the left of it.
         let rest = ui.available_rect_before_wrap();
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -690,7 +691,7 @@ impl ServicesPage {
                         );
                     });
                 } else if !self.loaded {
-                    ui.centered_and_justified(|ui| ui.spinner());
+                    ui.centered_and_justified(|ui| ui.label(RichText::new(l("Loading…", "Загрузка…")).color(t.weak)));
                 } else if let Some(pid) = self.table(ui, &ctx, icons, elevated) {
                     go = Some(pid);
                 }
@@ -700,7 +701,7 @@ impl ServicesPage {
         go
     }
 
-    // ───────────────────────────── Панель инструментов ─────────────────────────────
+    // ───────────────────────────── Toolbar ─────────────────────────────
 
     fn search_field(&mut self, ui: &mut egui::Ui, width: f32) {
         let t = theme::t(ui);
@@ -708,23 +709,28 @@ impl ServicesPage {
         let focused = ui.ctx().memory(|m| m.has_focus(self.search_id));
         ui.painter().rect(
             rect,
-            3.0,
+            2.0,
             t.field,
             Stroke::new(1.0, if focused { t.accent } else { t.line }),
             egui::StrokeKind::Inside,
         );
-        let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(16.0, 0.0), egui::vec2(16.0, 16.0));
+        let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(14.0, 0.0), egui::vec2(14.0, 14.0));
         glyphs::paint(ui.painter(), icon, Glyph::Search, t.weak);
         let edit_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + 30.0, rect.top() + 1.0),
-            egui::pos2(rect.right() - 8.0, rect.bottom() - 1.0),
+            egui::pos2(rect.left() + 27.0, rect.top() + 1.0),
+            egui::pos2(rect.right() - 6.0, rect.bottom() - 1.0),
         );
         let r = ui.put(
             edit_rect,
             egui::TextEdit::singleline(&mut self.search)
                 .id(self.search_id)
                 .frame(egui::Frame::NONE)
-                .hint_text(RichText::new(l("Search services", "Поиск служб")).color(t.weak))
+                .hint_text(
+                    RichText::new(l("Search services", "Поиск служб"))
+                        .size(12.0)
+                        .color(t.faint),
+                )
+                .font(egui::FontId::proportional(12.0))
                 .align(egui::Align2::LEFT_CENTER)
                 .margin(egui::Margin::ZERO),
         );
@@ -739,13 +745,14 @@ impl ServicesPage {
         ui.painter().rect_filled(bar, 0.0, t.panel);
         ui.painter()
             .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, t.line));
-        let inner = bar.shrink2(egui::vec2(8.0, 0.0));
+        let inner = bar.shrink2(egui::vec2(6.0, 0.0));
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(inner)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                // Узко (открыта панель подробностей) — короткие подписи и без счётчика.
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // Narrow (details panel open): short labels and no counter.
                 let compact = ui.available_width() < 780.0;
                 let width = (ui.available_width() - if compact { 380.0 } else { 560.0 }).clamp(120.0, 240.0);
                 self.search_field(ui, width);
@@ -782,7 +789,7 @@ impl ServicesPage {
                     ui.selectable_value(&mut self.level_filter, None, l("Any importance", "Любая важность"));
                     for lv in Level::ALL {
                         ui.horizontal(|ui| {
-                            level_dot(ui, lv);
+                            level_dot(ui, lv, false);
                             ui.selectable_value(&mut self.level_filter, Some(lv), level_name(lv));
                         });
                     }
@@ -830,7 +837,7 @@ impl ServicesPage {
                         self.send_act(ctx, String::new(), String::new(), Op::Undo);
                     }
                     if self.loading {
-                        ui.spinner();
+                        ui.label(RichText::new(l("Loading…", "Загрузка…")).size(12.0).color(t.weak));
                     }
                     let n = self.view.len();
                     if compact {
@@ -852,7 +859,7 @@ impl ServicesPage {
         w.act(name, display, op);
     }
 
-    // ───────────────────────────── Таблица ─────────────────────────────
+    // ───────────────────────────── Table ─────────────────────────────
 
     fn rebuild(&mut self) {
         let key = ViewKey {
@@ -923,7 +930,7 @@ impl ServicesPage {
         let mut clicked: Option<String> = None;
         let mut sort_by: Option<SCol> = None;
         let mut menu_act: Option<RowAct> = None;
-        // В первые кадры у таблицы ещё нет размеров и прокрутка не срабатывает: держим цель.
+        // In the first frames the table has no size yet and scrolling does not work: keep the target.
         self.table_frames = self.table_frames.saturating_add(1);
         let target = if self.table_frames > 3 {
             self.scroll_to.take()
@@ -935,7 +942,7 @@ impl ServicesPage {
                 .iter()
                 .position(|&i| self.list[i].name.eq_ignore_ascii_case(&n))
         });
-        // Узкое место (открыта панель подробностей): по очереди убираем «Учётную запись», «Имя», PID.
+        // Not enough room (details panel open): drop Account, Name and PID, in that order.
         let w = ui.available_width();
         let need = |cols: &[SCol]| -> f32 {
             cols.iter()
@@ -955,13 +962,18 @@ impl ServicesPage {
             .resizable(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
+        // The display name initially takes the room left by the other columns (within limits).
+        let display_w = (w - need(&cols) + 140.0).clamp(140.0, 320.0);
         for &c in &cols {
             tb = tb.column(if c == SCol::Display {
-                Column::remainder().at_least(140.0).clip(true).resizable(false)
+                Column::initial(display_w).at_least(140.0).clip(true)
             } else {
                 Column::initial(c.width()).at_least(40.0).clip(true)
             });
         }
+        // An empty filler column on the right takes the free space (as in Processes),
+        // so every real column, including the name, can be resized by dragging.
+        tb = tb.column(Column::remainder().resizable(false));
         if let Some(r) = scroll_row {
             tb = tb.scroll_to_row(r, Some(Align::Center));
         }
@@ -972,10 +984,9 @@ impl ServicesPage {
                     let t = theme::t(ui);
                     let inner = ui.max_rect();
                     let outer = inner.expand2(egui::vec2(8.0, 0.0));
-                    if i + 1 < cols.len() {
-                        ui.painter()
-                            .vline(outer.right() - 0.5, outer.y_range(), Stroke::new(1.0, t.line));
-                    }
+                    ui.painter()
+                        .vline(outer.right() - 0.5, outer.y_range(), Stroke::new(1.0, t.line));
+                    // Leave the edges free: the resize handles live there.
                     let hit = outer.shrink2(egui::vec2(6.0, 0.0));
                     let r = ui.interact(hit, ui.scope_id().with(("svc-hdr", i)), Sense::click());
                     let sorted = sort == c;
@@ -986,6 +997,8 @@ impl ServicesPage {
                     }
                 });
             }
+            // Empty filler column.
+            h.col(|_| {});
         })
         .body(|body| {
             body.rows(size::ROW, self.view.len(), |mut row| {
@@ -994,54 +1007,54 @@ impl ServicesPage {
                 row.set_selected(sel);
                 let c = self.cfg.get(&s.name.to_lowercase());
                 let level = self.kb.as_deref().map_or(Level::Unknown, |k| k.level(&s.name));
-                for (i, &col) in cols.iter().enumerate() {
+                for &col in cols.iter() {
                     row.col(|ui| {
                         let t = theme::t(ui);
-                        if sel && i == 0 {
-                            let outer = ui.max_rect().expand2(egui::vec2(8.0, 0.0));
-                            let stripe =
-                                egui::Rect::from_min_size(outer.left_top(), egui::vec2(2.0, outer.height() + 1.0));
-                            ui.painter()
-                                .with_clip_rect(ui.clip_rect().expand2(egui::vec2(8.0, 1.0)))
-                                .rect_filled(stripe, 0.0, t.accent);
-                        }
+                        // On the selected row all text is `seltext` over the `sel` fill.
+                        let fg = |c: Color32| if sel { t.seltext } else { c };
                         match col {
                             SCol::Display => {
                                 ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.add_space(2.0);
                                 if s.is_driver() {
-                                    ui.add_space(icons_ui::ICON);
+                                    let (r, _) = ui.allocate_exact_size(
+                                        egui::vec2(icons_ui::ICON, icons_ui::ICON),
+                                        Sense::hover(),
+                                    );
+                                    glyphs::paint(ui.painter(), r.shrink(1.0), Glyph::Services, fg(t.weak));
                                 } else {
                                     icons.show(ui, c.map(|c| c.image.as_str()));
                                 }
-                                ui.add_space(8.0);
-                                plain(ui, &s.display, t.text);
+                                ui.add_space(6.0);
+                                plain(ui, &s.display, fg(t.text));
                             }
-                            SCol::Name => plain(ui, &s.name, t.weak),
-                            SCol::Status => state_cell(ui, s.state),
+                            SCol::Name => plain(ui, &s.name, fg(t.weak)),
+                            SCol::Status => state_cell(ui, s.state, sel),
                             SCol::Start => match c {
                                 Some(c) => {
                                     let color = if c.start == StartType::Disabled { t.weak } else { t.text };
-                                    plain(ui, &start_label(c), color);
+                                    plain(ui, &start_label(c), fg(color));
                                 }
-                                None => plain(ui, "—", t.faint),
+                                None => plain(ui, "—", fg(t.faint)),
                             },
                             SCol::Account => match c {
-                                Some(c) if !c.account.is_empty() => plain(ui, &account_name(&c.account), t.text),
-                                _ => plain(ui, "—", t.faint),
+                                Some(c) if !c.account.is_empty() => plain(ui, &account_name(&c.account), fg(t.text)),
+                                _ => plain(ui, "—", fg(t.faint)),
                             },
                             SCol::Pid => {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if s.pid == 0 {
-                                        plain(ui, "—", t.faint);
+                                        mono(ui, "—", fg(t.faint));
                                     } else {
-                                        plain(ui, &s.pid.to_string(), t.text);
+                                        mono(ui, &s.pid.to_string(), fg(t.text));
                                     }
                                 });
                             }
-                            SCol::Level => badge(ui, level),
+                            SCol::Level => badge(ui, level, sel),
                         }
                     });
                 }
+                row.col(|_| {});
                 let resp = row.response();
                 if resp.clicked() || resp.secondary_clicked() {
                     clicked = Some(s.name.clone());
@@ -1080,9 +1093,9 @@ impl ServicesPage {
         }
     }
 
-    // ───────────────────────────── Действия ─────────────────────────────
+    // ───────────────────────────── Actions ─────────────────────────────
 
-    /// Действие из кнопки или меню: при риске — сначала диалог подтверждения.
+    /// An action from a button or menu: if it is risky, show the confirmation dialog first.
     fn request(&mut self, ctx: &egui::Context, name: &str, op: Op) {
         let level = self.level(name);
         let running_deps = match op {
@@ -1130,16 +1143,18 @@ impl ServicesPage {
     fn confirm_modal(&mut self, ctx: &egui::Context) {
         let Some(c) = &self.confirm else { return };
         let mut decision = None;
-        let m = egui::Modal::new(egui::Id::unique("svc-confirm")).show(ctx, |ui| {
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(12));
+        let m = egui::Modal::new(egui::Id::unique("svc-confirm")).frame(frame).show(ctx, |ui| {
             ui.set_max_width(440.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
             let t = theme::t(ui);
             let title = match c.op {
                 Op::Stop => lf!("Stop “{}”?", "Остановить «{}»?", c.display),
                 Op::Restart => lf!("Restart “{}”?", "Перезапустить «{}»?", c.display),
                 _ => lf!("Disable “{}”?", "Отключить «{}»?", c.display),
             };
-            ui.label(RichText::new(title).font(theme::semibold(15.0)).color(t.text));
-            ui.add_space(4.0);
+            ui.label(RichText::new(title).font(theme::semibold(13.5)).color(t.text));
+            ui.add_space(2.0);
             match c.level {
                 Level::Critical => {
                     ui.label(
@@ -1168,7 +1183,7 @@ impl ServicesPage {
                 } else {
                     l("While it is stopped:", "Пока служба остановлена:")
                 };
-                ui.label(RichText::new(head).color(t.weak));
+                ui.label(RichText::new(head).size(size::SMALL).color(t.weak));
                 for b in &c.breaks {
                     bullet(ui, b, t.text);
                 }
@@ -1186,7 +1201,7 @@ impl ServicesPage {
                         "От неё зависят эти запущенные службы — они тоже будут остановлены:",
                     )
                 };
-                ui.label(RichText::new(head).color(t.amber));
+                ui.label(RichText::new(head).size(size::SMALL).color(t.amber));
                 for d in &c.dependents {
                     bullet(ui, d, t.text);
                 }
@@ -1198,21 +1213,22 @@ impl ServicesPage {
                         "The previous start type is saved: “Undo last change” on the toolbar returns it.",
                         "Прежний тип запуска сохраняется: кнопка «Отменить изменение» на панели вернёт его.",
                     ))
-                    .size(12.0)
+                    .size(size::SMALL)
                     .color(t.weak),
                 );
             }
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 let yes = match c.op {
                     Op::Stop => l("Stop", "Остановить"),
                     Op::Restart => l("Restart", "Перезапустить"),
                     _ => l("Disable", "Отключить"),
                 };
-                if ui.button(yes).clicked() {
+                if widgets::tool_button(ui, None, Some(yes), false, false).clicked() {
                     decision = Some(true);
                 }
-                if ui.button(l("Cancel", "Отмена")).clicked() {
+                if widgets::tool_button(ui, None, Some(l("Cancel", "Отмена")), false, false).clicked() {
                     decision = Some(false);
                 }
             });
@@ -1228,7 +1244,7 @@ impl ServicesPage {
         }
     }
 
-    // ───────────────────────────── Подробности ─────────────────────────────
+    // ───────────────────────────── Details ─────────────────────────────
 
     fn details(
         &mut self,
@@ -1254,11 +1270,11 @@ impl ServicesPage {
         let mut nav: Option<String> = None;
         let mut op: Option<Op> = None;
 
-        // Заголовок: иконка 32 px, имя, внутреннее имя и состояние.
-        ui.add_space(12.0);
+        // Header: 24 px icon, name in semibold, internal name, state and PID in monospace.
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.add_space(10.0);
+            ui.spacing_mut().item_spacing.x = 9.0;
             if s.is_driver() {
                 glyphs::show(ui, Glyph::Services, icons_ui::LARGE, t.weak);
             } else {
@@ -1267,20 +1283,20 @@ impl ServicesPage {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add(
-                    egui::Label::new(RichText::new(&s.display).font(theme::semibold(15.0)).color(t.text)).truncate(),
+                    egui::Label::new(RichText::new(&s.display).font(theme::semibold(13.5)).color(t.text)).truncate(),
                 );
                 let mut sub = format!("{} · {}", s.name, state_name(s.state));
                 if s.pid != 0 {
                     sub += &format!(" · PID {}", s.pid);
                 }
-                ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(t.weak)).truncate());
+                ui.add(egui::Label::new(RichText::new(sub).font(theme::mono(size::SMALL)).color(t.weak)).truncate());
             });
         });
         ui.add_space(8.0);
 
-        // Действия.
+        // Actions.
         egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(12, 0))
+            .inner_margin(egui::Margin::symmetric(10, 0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
@@ -1384,22 +1400,22 @@ impl ServicesPage {
                     if let Some((who, what)) = &self.busy
                         && (who.eq_ignore_ascii_case(&s.name) || *what == Op::Undo)
                     {
-                        ui.spinner();
-                        ui.label(RichText::new(busy_text(*what)).size(12.0).color(t.weak));
+                        ui.label(RichText::new(busy_text(*what)).size(size::SMALL).color(t.weak));
                     }
                 });
             });
-        ui.add_space(10.0);
-        // Важность одной строкой над вкладками.
+        ui.add_space(8.0);
+        // Importance: one line above the tabs.
         egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(12, 0))
+            .inner_margin(egui::Margin::symmetric(10, 0))
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
-                    badge(ui, level);
+                    badge(ui, level, false);
                 });
-                ui.add(egui::Label::new(RichText::new(level_meaning(level)).size(12.0).color(t.weak)).wrap());
+                ui.add(egui::Label::new(RichText::new(level_meaning(level)).size(size::SMALL).color(t.weak)).wrap());
             });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         widgets::tabs(
             ui,
             &mut self.tab,
@@ -1415,8 +1431,8 @@ impl ServicesPage {
             .id_salt("svc-details-scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
+                egui::Frame::new().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     match self.tab {
                         Tab::What => self.tab_what(ui, &s, c.as_ref(), entry.as_ref()),
                         Tab::Disabled => self.tab_disabled(ui, &s, entry.as_ref(), &mut nav),
@@ -1475,7 +1491,7 @@ impl ServicesPage {
                         widgets::field(ui, l("Signature", "Подпись"), sig_text(&f.sig, t));
                     }
                 } else if self.files_pending.is_some() {
-                    ui.spinner();
+                    ui.label(RichText::new(l("Loading…", "Загрузка…")).color(t.weak));
                 }
             }
         }
@@ -1504,12 +1520,7 @@ impl ServicesPage {
             return;
         };
         let list = e.if_disabled();
-        ui.label(
-            RichText::new(l("What stops working", "Что перестанет работать"))
-                .size(12.0)
-                .color(t.weak),
-        );
-        ui.add_space(-6.0);
+        heading(ui, l("What stops working", "Что перестанет работать"), t.weak);
         if list.is_empty() {
             ui.label(RichText::new(l("Nothing noticeable", "Ничего заметного")).color(t.text));
         } else {
@@ -1522,12 +1533,7 @@ impl ServicesPage {
         }
         let affects: Vec<&String> = e.affects.iter().collect();
         if !affects.is_empty() {
-            ui.label(
-                RichText::new(l("Also affects", "Влияет также на"))
-                    .size(12.0)
-                    .color(t.weak),
-            );
-            ui.add_space(-6.0);
+            heading(ui, l("Also affects", "Влияет также на"), t.weak);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 for a in affects {
@@ -1544,18 +1550,17 @@ impl ServicesPage {
         }
         self.running_dependents_note(ui, s, nav);
         if !e.sources.is_empty() {
-            ui.label(RichText::new(l("Sources", "Источники")).size(12.0).color(t.weak));
-            ui.add_space(-6.0);
+            heading(ui, l("Sources", "Источники"), t.weak);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for u in &e.sources {
-                    ui.hyperlink_to(RichText::new(short_url(u)).size(12.0), u);
+                    ui.hyperlink_to(RichText::new(short_url(u)).size(size::SMALL), u);
                 }
             });
         }
     }
 
-    /// Запущенные службы, которые остановятся вместе с этой (по графу зависимостей из настроек).
+    /// Running services that would stop together with this one (from the dependency graph in the settings).
     fn running_dependents_note(&self, ui: &mut egui::Ui, s: &SvcStatus, nav: &mut Option<String>) {
         let deps = self.dependents_all(&s.name);
         let running: Vec<&String> = deps
@@ -1566,15 +1571,14 @@ impl ServicesPage {
             return;
         }
         let t = theme::t(ui);
-        ui.label(
-            RichText::new(l(
+        heading(
+            ui,
+            l(
                 "Stopping it also stops these running services:",
                 "Её остановка остановит и эти запущенные службы:",
-            ))
-            .size(12.0)
-            .color(t.amber),
+            ),
+            t.amber,
         );
-        ui.add_space(-6.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for d in running {
@@ -1583,7 +1587,7 @@ impl ServicesPage {
         });
     }
 
-    /// Прямые зависимые (по полю «зависимости» других служб).
+    /// Direct dependents (from the dependencies field of other services).
     fn dependents_of(&self, name: &str) -> Vec<String> {
         let mut v: Vec<String> = self
             .list
@@ -1598,7 +1602,7 @@ impl ServicesPage {
         v
     }
 
-    /// Все зависимые на любом уровне.
+    /// All dependents at any depth.
     fn dependents_all(&self, name: &str) -> Vec<String> {
         let mut seen: HashSet<String> = HashSet::new();
         let mut out = vec![];
@@ -1620,7 +1624,7 @@ impl ServicesPage {
             ui.spacing_mut().item_spacing.x = 6.0;
             match self.status(name) {
                 Some(x) => {
-                    state_dot(ui, x.state);
+                    state_dot(ui, x.state, false);
                     let r = ui
                         .add(egui::Label::new(RichText::new(&x.display).color(t.accent)).sense(Sense::click()))
                         .on_hover_text(lf!("{} · {}", "{} · {}", x.name, state_name(x.state)));
@@ -1646,8 +1650,7 @@ impl ServicesPage {
 
     fn tab_deps(&self, ui: &mut egui::Ui, s: &SvcStatus, c: Option<&SvcConfig>, nav: &mut Option<String>) {
         let t = theme::t(ui);
-        ui.label(RichText::new(l("Depends on", "Зависит от")).size(12.0).color(t.weak));
-        ui.add_space(-6.0);
+        heading(ui, l("Depends on", "Зависит от"), t.weak);
         let deps = c.map(|c| c.deps.clone()).unwrap_or_default();
         if deps.is_empty() {
             ui.label(RichText::new(l("Nothing", "Ни от чего")).color(t.text));
@@ -1660,12 +1663,7 @@ impl ServicesPage {
                 }
             });
         }
-        ui.label(
-            RichText::new(l("Required by", "От неё зависят"))
-                .size(12.0)
-                .color(t.weak),
-        );
-        ui.add_space(-6.0);
+        heading(ui, l("Required by", "От неё зависят"), t.weak);
         let rev = self.dependents_of(&s.name);
         if rev.is_empty() {
             ui.label(RichText::new(l("No services", "Никакие службы")).color(t.text));
@@ -1681,7 +1679,7 @@ impl ServicesPage {
         self.running_dependents_note(ui, s, nav);
     }
 
-    /// Дерево зависимостей: `up` — от чего зависит, иначе — кто зависит.
+    /// Dependency tree: `up` shows what it depends on, otherwise what depends on it.
     fn dep_tree(
         &self,
         ui: &mut egui::Ui,
@@ -1790,8 +1788,9 @@ impl ServicesPage {
                     );
                 }
             }
-            ui.spacing_mut().item_spacing.y = 10.0;
-            ui.add_space(6.0);
+            widgets::kv_bottom(ui);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.add_space(8.0);
         };
         let exe_title = if s.is_driver() {
             l("Driver file", "Файл драйвера")
@@ -1840,6 +1839,7 @@ fn tab_params(ui: &mut egui::Ui, s: &SvcStatus, c: Option<&SvcConfig>) -> Option
             l("Settings", "Настройки"),
             RichText::new(l("Not readable", "Недоступны")).color(t.weak),
         );
+        widgets::kv_bottom(ui);
         return None;
     };
     widgets::kv_row(ui, l("Service type", "Тип службы"), kind_name(c.kind));
@@ -1901,30 +1901,29 @@ fn tab_params(ui: &mut egui::Ui, s: &SvcStatus, c: Option<&SvcConfig>) -> Option
         }
     }
     if s.pid != 0 {
+        // The whole row is a link to the process.
+        let top = ui.cursor().top();
         let left = ui.cursor().left();
         let full = ui.available_width();
-        let r = ui
-            .horizontal(|ui| {
-                ui.set_min_height(26.0);
-                ui.allocate_ui_with_layout(egui::vec2(128.0, 26.0), Layout::left_to_right(Align::Center), |ui| {
-                    ui.set_min_width(128.0);
-                    ui.label(RichText::new(l("Process", "Процесс")).size(12.0).color(t.weak));
-                });
-                if ui
-                    .link(lf!("PID {} — go to process", "PID {} — перейти к процессу", s.pid))
-                    .clicked()
-                {
-                    go = Some(s.pid);
-                }
-            })
-            .response;
-        ui.painter()
-            .hline(left..=left + full, r.rect.bottom() + 0.5, Stroke::new(1.0, t.sep));
+        widgets::kv_row(
+            ui,
+            l("Process", "Процесс"),
+            RichText::new(lf!("PID {} — go to process", "PID {} — перейти к процессу", s.pid)).color(t.accent),
+        );
+        let row = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(left + full, ui.cursor().top()));
+        let r = ui.interact(row, ui.scope_id().with("svc-go-process"), Sense::click());
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if r.clicked() {
+            go = Some(s.pid);
+        }
     }
+    widgets::kv_bottom(ui);
     go
 }
 
-// ───────────────────────────── Меню строки ─────────────────────────────
+// ───────────────────────────── Row menu ─────────────────────────────
 
 enum RowAct {
     Op(String, Op),
@@ -1997,10 +1996,10 @@ fn row_menu(ui: &mut egui::Ui, s: &SvcStatus, c: Option<&SvcConfig>, elevated: b
     act
 }
 
-// ───────────────────────────── Мелкие виджеты ─────────────────────────────
+// ───────────────────────────── Small widgets ─────────────────────────────
 
-/// Кнопка панели действий, которая переносится на новую строку, если не помещается.
-/// (`add_enabled_ui` создаёт дочерний ui, и перенос внутри него не срабатывает — переносим сами.)
+/// An action button that moves to a new line if it does not fit.
+/// (`add_enabled_ui` creates a child ui where wrapping does not work, so we wrap by hand.)
 fn wrap_button(
     ui: &mut egui::Ui,
     enabled: bool,
@@ -2010,11 +2009,12 @@ fn wrap_button(
 ) -> egui::Response {
     let tw = text.map_or(0.0, |t| {
         ui.painter()
-            .layout_no_wrap(t.to_string(), egui::FontId::proportional(13.0), Color32::WHITE)
+            .layout_no_wrap(t.to_string(), egui::FontId::proportional(12.0), Color32::WHITE)
             .size()
             .x
     });
-    let w = 18.0 + tw + if glyph.is_some() { 22.0 } else { 0.0 } + if dropdown { 14.0 } else { 0.0 };
+    // Same arithmetic as `widgets::tool_button`: 8 px padding, 14 px icon + 5, arrow 4 + 10.
+    let w = 16.0 + tw + if glyph.is_some() { 19.0 } else { 0.0 } + if dropdown { 14.0 } else { 0.0 };
     if ui.available_size_before_wrap().x < w && ui.cursor().left() > ui.max_rect().left() + 1.0 {
         ui.end_row();
     }
@@ -2028,6 +2028,17 @@ fn plain(ui: &mut egui::Ui, s: &str, color: Color32) {
             .selectable(false)
             .truncate(),
     );
+}
+
+/// Monospace number (PID) without selection.
+fn mono(ui: &mut egui::Ui, s: &str, color: Color32) {
+    ui.add(egui::Label::new(RichText::new(s).font(theme::mono(size::MONO)).color(color)).selectable(false));
+}
+
+/// Caption above a list in the details panel (like the key of `widgets::field`).
+fn heading(ui: &mut egui::Ui, text: &str, color: Color32) {
+    ui.label(RichText::new(text).size(size::SMALL).color(color));
+    ui.add_space(-4.0);
 }
 
 fn bullet(ui: &mut egui::Ui, text: &str, color: Color32) {
@@ -2055,7 +2066,7 @@ fn message_bar(ui: &mut egui::Ui, text: &str, err: bool) {
     );
 }
 
-/// Цвета меток важности. Зелёный и жёлтый — только у точки метки, текст остаётся нейтральным.
+/// Importance colours. Green and yellow are used only for the dot; the text stays neutral.
 fn level_color(ui: &egui::Ui, lv: Level) -> Color32 {
     let t = theme::t(ui);
     let dark = ui.visuals().dark_mode;
@@ -2080,44 +2091,55 @@ fn level_color(ui: &egui::Ui, lv: Level) -> Color32 {
     }
 }
 
-fn level_dot(ui: &mut egui::Ui, lv: Level) {
-    let color = level_color(ui, lv);
-    let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
-    if lv == Level::Unknown {
-        ui.painter().circle_stroke(r.center(), 3.5, Stroke::new(1.0, color));
-    } else {
-        ui.painter().circle_filled(r.center(), 4.0, color);
-    }
-}
-
-fn badge(ui: &mut egui::Ui, lv: Level) {
-    ui.spacing_mut().item_spacing.x = 6.0;
-    level_dot(ui, lv);
+/// A status dot: filled, or a ring for "nothing" (stopped, not in the database).
+/// On the selected row it is drawn in `seltext`, so it stays readable over the `sel` fill.
+fn dot(ui: &mut egui::Ui, color: Color32, ring: bool, sel: bool) {
     let t = theme::t(ui);
-    let color = if lv == Level::Unknown { t.weak } else { t.text };
-    plain(ui, level_name(lv), color);
-}
-
-fn state_dot(ui: &mut egui::Ui, st: State) {
-    let t = theme::t(ui);
-    let color = match st {
-        State::Running => level_color(ui, Level::Safe),
-        State::Stopped | State::Unknown => t.faint,
-        _ => t.amber,
-    };
+    let color = if sel { t.seltext } else { color };
     let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
-    if matches!(st, State::Stopped | State::Unknown) {
+    if ring {
         ui.painter().circle_stroke(r.center(), 3.5, Stroke::new(1.0, color));
     } else {
         ui.painter().circle_filled(r.center(), 3.5, color);
     }
 }
 
-fn state_cell(ui: &mut egui::Ui, st: State) {
+fn level_dot(ui: &mut egui::Ui, lv: Level, sel: bool) {
+    let color = level_color(ui, lv);
+    dot(ui, color, lv == Level::Unknown, sel);
+}
+
+/// Importance mark: coloured dot and a neutral name.
+fn badge(ui: &mut egui::Ui, lv: Level, sel: bool) {
+    ui.spacing_mut().item_spacing.x = 6.0;
+    level_dot(ui, lv, sel);
+    let t = theme::t(ui);
+    let color = if sel {
+        t.seltext
+    } else if lv == Level::Unknown {
+        t.weak
+    } else {
+        t.text
+    };
+    plain(ui, level_name(lv), color);
+}
+
+fn state_dot(ui: &mut egui::Ui, st: State, sel: bool) {
+    let t = theme::t(ui);
+    let color = match st {
+        State::Running => level_color(ui, Level::Safe),
+        State::Stopped | State::Unknown => t.faint,
+        _ => t.amber,
+    };
+    dot(ui, color, matches!(st, State::Stopped | State::Unknown), sel);
+}
+
+fn state_cell(ui: &mut egui::Ui, st: State, sel: bool) {
     let t = theme::t(ui);
     ui.spacing_mut().item_spacing.x = 6.0;
-    state_dot(ui, st);
+    state_dot(ui, st, sel);
     let color = match st {
+        _ if sel => t.seltext,
         State::Running => t.text,
         State::Stopped | State::Unknown => t.weak,
         _ => t.amber,
@@ -2125,10 +2147,10 @@ fn state_cell(ui: &mut egui::Ui, st: State) {
     plain(ui, state_name(st), color);
 }
 
-/// Подпись заголовка: 12 px, у отсортированного — треугольник.
+/// Header caption: 11.5 px; the sorted column gets a triangle.
 fn header_label(ui: &mut egui::Ui, inner: egui::Rect, c: SCol, sort_desc: Option<bool>, color: Color32) {
     let p = ui.painter();
-    let galley = p.layout_no_wrap(c.title().to_string(), egui::FontId::proportional(12.0), color);
+    let galley = p.layout_no_wrap(c.title().to_string(), egui::FontId::proportional(size::SMALL), color);
     let tri = if sort_desc.is_some() { 12.0 } else { 0.0 };
     let w = galley.size().x + tri;
     let x = if c == SCol::Pid {
@@ -2147,7 +2169,7 @@ fn header_label(ui: &mut egui::Ui, inner: egui::Rect, c: SCol, sort_desc: Option
     }
 }
 
-// ───────────────────────────── Тексты ─────────────────────────────
+// ───────────────────────────── Texts ─────────────────────────────
 
 fn cmp_ci(a: &str, b: &str) -> std::cmp::Ordering {
     a.chars()
@@ -2189,7 +2211,7 @@ fn start_name(t: StartType) -> &'static str {
     }
 }
 
-/// Короткая форма для таблицы: «Авто (отложенный, по триггеру)».
+/// Short form for the table: "Automatic (delayed, trigger)".
 fn start_label(c: &SvcConfig) -> String {
     let trig = !c.triggers.is_empty() && matches!(c.start, StartType::Auto | StartType::Delayed | StartType::Manual);
     let (base, delayed) = match c.start {
@@ -2375,7 +2397,7 @@ fn admin_hint() -> &'static str {
     )
 }
 
-/// «312 services» / «312 служб».
+/// "312 services" / "312 служб".
 fn count_label(n: usize) -> String {
     count_in(n, is_ru())
 }
@@ -2405,7 +2427,7 @@ fn short_url(u: &str) -> String {
     }
 }
 
-/// Английские строки ядра на языке интерфейса.
+/// Core's English messages in the UI language.
 fn core_text(e: &str) -> String {
     if !is_ru() {
         return e.to_string();
@@ -2433,7 +2455,7 @@ mod tests {
 
     #[test]
     fn russian_plural() {
-        // Без переключения общего языка: тесты идут параллельно.
+        // Without switching the global language: tests run in parallel.
         assert_eq!(count_in(1, true), "1 служба");
         assert_eq!(count_in(3, true), "3 службы");
         assert_eq!(count_in(11, true), "11 служб");

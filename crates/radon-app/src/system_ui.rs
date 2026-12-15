@@ -1,9 +1,9 @@
-//! Раздел «Состояние ПК»: карточки с ключевыми цифрами и графиками.
+//! The System section: cards with key figures and graphs.
 //!
-//! Данные собирает [`HwWorker`] в своём потоке и только пока раздел виден:
-//! [`SystemPage::show`] каждый кадр отмечает, что раздел открыт. История хранится здесь,
-//! в интерфейсе: не больше [`HISTORY`] точек на ряд; при уходе из раздела она сохраняется,
-//! но не пополняется.
+//! Data is collected by [`HwWorker`] on its own thread, and only while the section is visible:
+//! [`SystemPage::show`] marks the section as open on every frame. The history is kept here,
+//! in the UI: at most [`HISTORY`] points per series; when the section is left it is kept
+//! but not extended.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use radon_core::hardware::{HISTORY, HwWorker, Msg, Sample, StaticInfo};
 
+use crate::fmt;
 use crate::i18n::{is_ru, l};
 use crate::lf;
 use crate::theme::{self, size};
-use crate::{fmt, widgets};
+use crate::widgets::{self, Scale};
 
 const INTERVAL: Duration = Duration::from_secs(1);
 const GAP: f32 = 12.0;
@@ -42,15 +43,15 @@ impl Span {
             Span::M15 => l("15 min", "15 мин"),
         }
     }
-    /// Сколько точек истории попадает в окно графика.
+    /// How many history points fit in the graph window.
     fn points(self) -> usize {
         ((self.secs() * 1000 / INTERVAL.as_millis() as u64) as usize).clamp(2, HISTORY)
     }
 }
 
-// ───────────────────────────── История ─────────────────────────────
+// ───────────────────────────── History ─────────────────────────────
 
-/// Ряд значений; NaN — точки нет (разрыв линии).
+/// A series of values; NaN means no point (a gap in the line).
 #[derive(Default)]
 struct Series(VecDeque<f32>);
 
@@ -64,7 +65,7 @@ impl Series {
         }
         self.0.push_back(v);
     }
-    /// Максимум по последним `n` точкам.
+    /// Maximum over the last `n` points.
     fn max_last(&self, n: usize) -> f32 {
         self.0
             .iter()
@@ -76,8 +77,8 @@ impl Series {
     }
 }
 
-/// Подогнать число рядов под число устройств; новые ряды дополняются пустыми точками,
-/// чтобы все ряды оставались одной длины со шкалой времени.
+/// Fit the number of series to the number of devices; new series are padded with empty points
+/// so that all series stay the same length as the time axis.
 fn fit<T>(v: &mut Vec<T>, n: usize, make: impl Fn() -> T) {
     v.truncate(n);
     while v.len() < n {
@@ -96,7 +97,7 @@ struct History {
     commit: Series,
     gpus: Vec<GpuHist>,
     disks: Vec<DiskHist>,
-    /// По LUID адаптера: адаптеры появляются и пропадают
+    /// By adapter LUID: adapters come and go
     nets: Vec<(u64, NetHist)>,
     battery: Series,
 }
@@ -173,7 +174,7 @@ impl History {
             h.send.push(n.map_or(f32::NAN, |n| n.send as f32));
             h.recv.push(n.map_or(f32::NAN, |n| n.recv as f32));
         }
-        // Адаптер, который давно пропал (нет точек во всей истории), забываем.
+        // Forget an adapter that is long gone (no points in the whole history).
         self.nets.retain(|(_, h)| h.recv.0.iter().any(|v| v.is_finite()));
 
         self.battery
@@ -190,17 +191,17 @@ impl History {
     }
 }
 
-// ───────────────────────────── Страница ─────────────────────────────
+// ───────────────────────────── Page ─────────────────────────────
 
 pub struct SystemPage {
     ctx: egui::Context,
-    /// Поток сбора создаётся при первом открытии раздела.
+    /// The collecting thread is created when the section is first opened.
     worker: Option<HwWorker>,
     st: Option<Arc<StaticInfo>>,
     last: Option<Box<Sample>>,
     hist: History,
     span: Span,
-    /// Отладка снимком: прокрутить страницу на столько точек (`RADON_SHOT_SCROLL`).
+    /// Snapshot debugging: scroll the page by this many points (`RADON_SHOT_SCROLL`).
     shot_scroll: Option<f32>,
 }
 
@@ -243,7 +244,8 @@ impl SystemPage {
         ui.spacing_mut().item_spacing.y = 0.0;
         self.header(ui);
         let (Some(st), Some(last)) = (self.st.clone(), self.last.as_deref()) else {
-            ui.centered_and_justified(|ui| ui.spinner());
+            let t = theme::t(ui);
+            ui.centered_and_justified(|ui| ui.label(RichText::new(l("Loading…", "Загрузка…")).color(t.weak)));
             return;
         };
         let v = View {
@@ -260,7 +262,7 @@ impl SystemPage {
         area.show(ui, |ui| layout(ui, &v, &cards));
     }
 
-    /// Строка над карточками: переключатель истории и время работы.
+    /// The bar above the cards: history span switch and uptime.
     fn header(&mut self, ui: &mut Ui) {
         let t = theme::t(ui);
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::TOOLBAR), Sense::hover());
@@ -269,11 +271,12 @@ impl SystemPage {
             .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, t.line));
         ui.scope_builder(
             UiBuilder::new()
-                .max_rect(bar.shrink2(vec2(12.0, 0.0)))
+                .max_rect(bar.shrink2(vec2(10.0, 0.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(RichText::new(l("History", "История")).size(12.0).color(t.weak));
+                ui.add_space(2.0);
                 for s in [Span::M1, Span::M5, Span::M15] {
                     if widgets::tool_button(ui, None, Some(s.name()), self.span == s, false)
                         .on_hover_text(l(
@@ -287,7 +290,12 @@ impl SystemPage {
                 }
                 if let Some(s) = &self.last {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(fmt::duration(s.uptime)).color(t.text));
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(
+                            RichText::new(fmt::duration(s.uptime))
+                                .font(theme::mono(size::MONO))
+                                .color(t.text),
+                        );
                         ui.label(RichText::new(l("Uptime", "Время работы")).size(12.0).color(t.weak));
                     });
                 }
@@ -296,7 +304,7 @@ impl SystemPage {
     }
 }
 
-/// Всё, что нужно карточкам для рисования одного кадра.
+/// Everything the cards need to draw one frame.
 struct View<'a> {
     st: &'a StaticInfo,
     s: &'a Sample,
@@ -343,7 +351,7 @@ impl View<'_> {
     }
 }
 
-/// Две колонки, если хватает ширины: каждая следующая карточка идёт в более короткую.
+/// Two columns if there is room: each next card goes into the shorter one.
 fn layout(ui: &mut Ui, v: &View, cards: &[Card]) {
     let full = ui.available_width();
     let cols = if full >= 860.0 { 2 } else { 1 };
@@ -371,7 +379,7 @@ fn layout(ui: &mut Ui, v: &View, cards: &[Card]) {
     );
 }
 
-// ───────────────────────────── Карточки ─────────────────────────────
+// ───────────────────────────── Cards ─────────────────────────────
 
 impl View<'_> {
     fn cpu(&self, ui: &mut Ui) {
@@ -382,6 +390,7 @@ impl View<'_> {
             ui,
             l("CPU", "Процессор"),
             Some(fmt::pct(s.total)),
+            Some(Scale::frac(s.total / 100.0, false)),
             Some(&ci.name),
             |ui| {
                 let freq_max = nice(self.h.mhz.max_last(self.window).max(ci.base_mhz as f32 * 1.5), 100.0);
@@ -433,35 +442,36 @@ impl View<'_> {
                 }
 
                 section(ui, l("Details", "Сведения"));
-                widgets::kv_top(ui);
-                if ci.base_mhz > 0 {
-                    kv(ui, l("Base speed", "Базовая частота"), ghz(ci.base_mhz as f32));
-                }
-                if ci.sockets > 1 {
-                    kv(ui, l("Sockets", "Процессоров"), ci.sockets.to_string());
-                }
-                let cores = match ci.hybrid {
-                    Some((p, e)) => lf!("{} ({} P + {} E)", "{} ({} P + {} E)", ci.cores, p, e),
-                    None => ci.cores.to_string(),
-                };
-                kv(ui, l("Cores", "Ядра"), cores);
-                kv(
-                    ui,
-                    l("Logical processors", "Логические процессоры"),
-                    ci.threads.to_string(),
-                );
-                let caches: Vec<String> = [("L1", ci.l1), ("L2", ci.l2), ("L3", ci.l3)]
-                    .iter()
-                    .filter(|c| c.1 > 0)
-                    .map(|(n, b)| format!("{n} {}", fmt::bytes(*b)))
-                    .collect();
-                if !caches.is_empty() {
-                    kv(ui, l("Cache", "Кэш"), caches.join(" · "));
-                }
-                kv(ui, l("Temperature", "Температура"), RichText::new(l("n/a", "н/д")).color(t.weak)).on_hover_text(l(
+                kv_table(ui, |ui| {
+                    if ci.base_mhz > 0 {
+                        kv(ui, l("Base speed", "Базовая частота"), ghz(ci.base_mhz as f32));
+                    }
+                    if ci.sockets > 1 {
+                        kv(ui, l("Sockets", "Процессоров"), ci.sockets.to_string());
+                    }
+                    let cores = match ci.hybrid {
+                        Some((p, e)) => lf!("{} ({} P + {} E)", "{} ({} P + {} E)", ci.cores, p, e),
+                        None => ci.cores.to_string(),
+                    };
+                    kv(ui, l("Cores", "Ядра"), cores);
+                    kv(
+                        ui,
+                        l("Logical processors", "Логические процессоры"),
+                        ci.threads.to_string(),
+                    );
+                    let caches: Vec<String> = [("L1", ci.l1), ("L2", ci.l2), ("L3", ci.l3)]
+                        .iter()
+                        .filter(|c| c.1 > 0)
+                        .map(|(n, b)| format!("{n} {}", fmt::bytes(*b)))
+                        .collect();
+                    if !caches.is_empty() {
+                        kv(ui, l("Cache", "Кэш"), caches.join(" · "));
+                    }
+                    kv(ui, l("Temperature", "Температура"), RichText::new(l("n/a", "н/д")).color(t.weak)).on_hover_text(l(
                 "Windows has no official API for CPU temperature. Reading it from LibreHardwareMonitor (when it is running) is planned.",
                 "У Windows нет официального способа узнать температуру процессора. Чтение из LibreHardwareMonitor (если он запущен) запланировано.",
             ));
+                });
             },
         );
     }
@@ -477,7 +487,7 @@ impl View<'_> {
         } else {
             0.0
         };
-        // «32 GB DDR4-3200»: объём установленной памяти, тип и скорость модулей.
+        // "32 GB DDR4-3200": installed memory size, module type and speed.
         let installed = self.st.mem_installed.unwrap_or(m.total);
         let mut sub = fmt::bytes(installed);
         if let Some(mm) = sm.modules.first() {
@@ -495,6 +505,7 @@ impl View<'_> {
             ui,
             l("Memory", "Память"),
             Some(format!("{} · {}", fmt::bytes(m.used()), fmt::pct(used_pct))),
+            Some(capacity(used_pct / 100.0)),
             Some(&sub),
             |ui| {
                 graph(
@@ -511,14 +522,14 @@ impl View<'_> {
                 );
                 legend(ui, &[(t.accent, l("In use", "Занято")), (t.load, l("Cached", "Кэш"))]);
                 ui.add_space(6.0);
-                // Состав памяти: занято | кэш | свободно.
+                // Memory composition: in use | cached | free.
                 let cached = m.cached.unwrap_or(0).min(m.available);
                 composition(
                     ui,
                     &[
                         (m.used() as f32, t.accent),
                         (cached as f32, t.load),
-                        ((m.available - cached) as f32, t.sep),
+                        ((m.available - cached) as f32, t.track),
                     ],
                     m.total as f32,
                 );
@@ -538,56 +549,63 @@ impl View<'_> {
                 );
 
                 section(ui, l("Details", "Сведения"));
-                widgets::kv_top(ui);
-                kv(ui, l("Installed", "Установлено"), fmt::bytes(installed));
-                if installed > m.total {
-                    kv(
-                        ui,
-                        l("Hardware reserved", "Зарезервировано"),
-                        fmt::bytes(installed - m.total),
-                    );
-                }
-                if sm.slots > 0 {
-                    kv(
-                        ui,
-                        l("Slots used", "Занято разъёмов"),
-                        lf!("{} of {}", "{} из {}", sm.modules.len(), sm.slots),
-                    );
-                }
-                // «Controller0-ChannelA-DIMM0» → «ChannelA-DIMM0», если после сокращения имена не совпадут.
-                let full: Vec<&str> = sm
-                    .modules
-                    .iter()
-                    .map(|m| {
-                        if m.slot.is_empty() {
-                            m.bank.as_str()
-                        } else {
-                            m.slot.as_str()
+                kv_table(ui, |ui| {
+                    kv(ui, l("Installed", "Установлено"), fmt::bytes(installed));
+                    if installed > m.total {
+                        kv(
+                            ui,
+                            l("Hardware reserved", "Зарезервировано"),
+                            fmt::bytes(installed - m.total),
+                        );
+                    }
+                    if sm.slots > 0 {
+                        kv(
+                            ui,
+                            l("Slots used", "Занято разъёмов"),
+                            lf!("{} of {}", "{} из {}", sm.modules.len(), sm.slots),
+                        );
+                    }
+                    // "Controller0-ChannelA-DIMM0" -> "ChannelA-DIMM0", if the short names stay unique.
+                    let full: Vec<&str> = sm
+                        .modules
+                        .iter()
+                        .map(|m| {
+                            if m.slot.is_empty() {
+                                m.bank.as_str()
+                            } else {
+                                m.slot.as_str()
+                            }
+                        })
+                        .collect();
+                    let short: Vec<&str> = full.iter().map(|s| s.find("Channel").map_or(*s, |i| &s[i..])).collect();
+                    let unique = short.iter().enumerate().all(|(i, a)| !short[..i].contains(a));
+                    let names = if unique { short } else { full };
+                    for (i, (mm, slot)) in sm.modules.iter().zip(names).enumerate() {
+                        let mut v = fmt::bytes(mm.size);
+                        if !mm.kind.is_empty() {
+                            v = format!("{v} {}", mm.kind);
                         }
-                    })
-                    .collect();
-                let short: Vec<&str> = full.iter().map(|s| s.find("Channel").map_or(*s, |i| &s[i..])).collect();
-                let unique = short.iter().enumerate().all(|(i, a)| !short[..i].contains(a));
-                let names = if unique { short } else { full };
-                for (mm, slot) in sm.modules.iter().zip(names) {
-                    let mut v = fmt::bytes(mm.size);
-                    if !mm.kind.is_empty() {
-                        v = format!("{v} {}", mm.kind);
+                        let speed = if mm.configured > 0 { mm.configured } else { mm.speed };
+                        if speed > 0 {
+                            v = lf!("{} · {} MT/s", "{} · {} МТ/с", v, speed);
+                        }
+                        let maker = [mm.manufacturer.as_str(), mm.part.as_str()]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if !maker.is_empty() {
+                            v = format!("{v} · {maker}");
+                        }
+                        // A long slot name does not fit the key column: number the module
+                        // and show the slot name on hover.
+                        if slot.chars().count() > 15 {
+                            kv(ui, &lf!("Module {}", "Модуль {}", i + 1), v).on_hover_text(slot);
+                        } else {
+                            kv(ui, slot, v);
+                        }
                     }
-                    let speed = if mm.configured > 0 { mm.configured } else { mm.speed };
-                    if speed > 0 {
-                        v = lf!("{} · {} MT/s", "{} · {} МТ/с", v, speed);
-                    }
-                    let maker = [mm.manufacturer.as_str(), mm.part.as_str()]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    if !maker.is_empty() {
-                        v = format!("{v} · {maker}");
-                    }
-                    kv(ui, slot, v);
-                }
+                });
             },
         );
     }
@@ -609,104 +627,113 @@ impl View<'_> {
                 None => lf!("driver {}", "драйвер {}", d),
             });
         }
-        card(ui, &gi.name, Some(fmt::pct(g.total)), Some(&sub.join(" · ")), |ui| {
-            let names = [
-                l("3D", "3D"),
-                l("Copy", "Копирование"),
-                l("Video decode", "Видеодекодер"),
-                l("Video encode", "Видеокодер"),
-            ];
-            grid(ui, 2, 4, |ui, k| {
-                graph(
-                    ui,
-                    self,
-                    48.0,
-                    Some(names[k]),
-                    &[Line::new(&h.engines[k], t.accent, 100.0, pct_f).fill()],
-                );
-            });
-            if gi.dedicated > 0 {
-                graph(
-                    ui,
-                    self,
-                    48.0,
-                    Some(l("Dedicated memory", "Выделенная память")),
-                    &[Line::new(&h.dedicated, t.accent, gi.dedicated as f32, bytes_f).fill()],
-                );
-            }
-            if h.temp.max_last(self.window) > 0.0 {
-                ui.add_space(6.0);
-                graph(
-                    ui,
-                    self,
-                    48.0,
-                    Some(l("Temperature", "Температура")),
-                    &[Line::new(&h.temp, t.accent, 100.0, celsius)],
-                );
-            }
+        let load = Some(Scale::frac(g.total / 100.0, false));
+        card(
+            ui,
+            &gi.name,
+            Some(fmt::pct(g.total)),
+            load,
+            Some(&sub.join(" · ")),
+            |ui| {
+                let names = [
+                    l("3D", "3D"),
+                    l("Copy", "Копирование"),
+                    l("Video decode", "Видеодекодер"),
+                    l("Video encode", "Видеокодер"),
+                ];
+                grid(ui, 2, 4, |ui, k| {
+                    graph(
+                        ui,
+                        self,
+                        48.0,
+                        Some(names[k]),
+                        &[Line::new(&h.engines[k], t.accent, 100.0, pct_f).fill()],
+                    );
+                });
+                if gi.dedicated > 0 {
+                    graph(
+                        ui,
+                        self,
+                        48.0,
+                        Some(l("Dedicated memory", "Выделенная память")),
+                        &[Line::new(&h.dedicated, t.accent, gi.dedicated as f32, bytes_f).fill()],
+                    );
+                }
+                if h.temp.max_last(self.window) > 0.0 {
+                    ui.add_space(6.0);
+                    graph(
+                        ui,
+                        self,
+                        48.0,
+                        Some(l("Temperature", "Температура")),
+                        &[Line::new(&h.temp, t.accent, 100.0, celsius)],
+                    );
+                }
 
-            let mut items = vec![(l("Utilization", "Загрузка"), fmt::pct(g.total))];
-            if gi.dedicated > 0 {
+                let mut items = vec![(l("Utilization", "Загрузка"), fmt::pct(g.total))];
+                if gi.dedicated > 0 {
+                    items.push((
+                        l("Dedicated memory", "Выделенная память"),
+                        format!(
+                            "{} / {}",
+                            g.dedicated_used.map_or("—".into(), fmt::bytes),
+                            fmt::bytes(gi.dedicated)
+                        ),
+                    ));
+                }
                 items.push((
-                    l("Dedicated memory", "Выделенная память"),
+                    l("Shared memory", "Общая память"),
                     format!(
                         "{} / {}",
-                        g.dedicated_used.map_or("—".into(), fmt::bytes),
-                        fmt::bytes(gi.dedicated)
+                        g.shared_used.map_or("—".into(), fmt::bytes),
+                        fmt::bytes(gi.shared)
                     ),
                 ));
-            }
-            items.push((
-                l("Shared memory", "Общая память"),
-                format!(
-                    "{} / {}",
-                    g.shared_used.map_or("—".into(), fmt::bytes),
-                    fmt::bytes(gi.shared)
-                ),
-            ));
-            if !g.asleep {
-                let mhz = |v: u32| lf!("{} MHz", "{} МГц", v);
-                if let Some(v) = g.temp {
-                    items.push((l("Temperature", "Температура"), celsius(v)));
+                if !g.asleep {
+                    let mhz = |v: u32| lf!("{} MHz", "{} МГц", v);
+                    if let Some(v) = g.temp {
+                        items.push((l("Temperature", "Температура"), celsius(v)));
+                    }
+                    if let Some(v) = g.clock {
+                        items.push((l("Clock", "Частота"), mhz(v)));
+                    }
+                    if let Some(v) = g.mem_clock {
+                        items.push((l("Memory clock", "Частота памяти"), mhz(v)));
+                    }
+                    if let Some(v) = g.power_w {
+                        items.push((l("Power", "Мощность"), watts(v)));
+                    } else if let Some(v) = g.power_pct {
+                        items.push((l("Power (of limit)", "Мощность (от предела)"), fmt::pct(v)));
+                    }
+                    if let Some(v) = g.fan_rpm {
+                        items.push((l("Fan", "Вентилятор"), lf!("{} rpm", "{} об/мин", fmt::num(v as u64))));
+                    } else if let Some(v) = g.fan_pct {
+                        items.push((l("Fan", "Вентилятор"), fmt::pct(v as f32)));
+                    }
                 }
-                if let Some(v) = g.clock {
-                    items.push((l("Clock", "Частота"), mhz(v)));
-                }
-                if let Some(v) = g.mem_clock {
-                    items.push((l("Memory clock", "Частота памяти"), mhz(v)));
-                }
-                if let Some(v) = g.power_w {
-                    items.push((l("Power", "Мощность"), watts(v)));
-                } else if let Some(v) = g.power_pct {
-                    items.push((l("Power (of limit)", "Мощность (от предела)"), fmt::pct(v)));
-                }
-                if let Some(v) = g.fan_rpm {
-                    items.push((l("Fan", "Вентилятор"), lf!("{} rpm", "{} об/мин", fmt::num(v as u64))));
-                } else if let Some(v) = g.fan_pct {
-                    items.push((l("Fan", "Вентилятор"), fmt::pct(v as f32)));
-                }
-            }
-            stats(ui, &items);
-            if g.asleep {
-                ui.label(RichText::new(l(
+                stats(ui, &items);
+                if g.asleep {
+                    ui.label(RichText::new(l(
                     "The GPU is idle and may be powered down. Its temperature and clocks are read only while it works, so that Radon does not wake it up.",
                     "Видеокарта простаивает и, возможно, выключена. Температура и частоты читаются, только пока она работает, чтобы Radon её не будил.",
                 ))
                 .size(12.0)
                 .color(t.weak));
-            } else if g.temp.is_none() {
-                widgets::kv_top(ui);
-                kv(
-                    ui,
-                    l("Temperature", "Температура"),
-                    RichText::new(l("n/a", "н/д")).color(t.weak),
-                )
-                .on_hover_text(l(
-                    "The GPU driver does not report the temperature to Windows.",
-                    "Драйвер видеокарты не сообщает Windows её температуру.",
-                ));
-            }
-        });
+                } else if g.temp.is_none() {
+                    kv_table(ui, |ui| {
+                        kv(
+                            ui,
+                            l("Temperature", "Температура"),
+                            RichText::new(l("n/a", "н/д")).color(t.weak),
+                        )
+                        .on_hover_text(l(
+                            "The GPU driver does not report the temperature to Windows.",
+                            "Драйвер видеокарты не сообщает Windows её температуру.",
+                        ));
+                    });
+                }
+            },
+        );
     }
 }
 
@@ -756,78 +783,88 @@ impl View<'_> {
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect();
-        card(ui, &title, Some(fmt::pct(d.active)), Some(&sub.join(" · ")), |ui| {
-            graph(
-                ui,
-                self,
-                48.0,
-                Some(l("Active time", "Активность")),
-                &[Line::new(&h.active, t.accent, 100.0, pct_f).fill()],
-            );
-            ui.add_space(6.0);
-            // Шкала в круглых мегабайтах в секунду: 1, 2, 5, 10…
-            const MB: f32 = 1024.0 * 1024.0;
-            let top = nice(
-                h.read.max_last(self.window).max(h.write.max_last(self.window)) / MB,
-                1.0,
-            ) * MB;
-            graph_top(
-                ui,
-                self,
-                64.0,
-                Some(l("Transfer rate", "Скорость обмена")),
-                &rate_f(top),
-                &[
-                    Line::new(&h.read, t.accent, top, rate_f)
-                        .fill()
-                        .label(l("Read", "Чтение")),
-                    Line::new(&h.write, t.load, top, rate_f).label(l("Write", "Запись")),
-                ],
-            );
-            legend(ui, &[(t.accent, l("Read", "Чтение")), (t.load, l("Write", "Запись"))]);
-            stats(
-                ui,
-                &[
-                    (l("Active time", "Активность"), fmt::pct(d.active)),
-                    (l("Read", "Чтение"), fmt::rate(d.read)),
-                    (l("Write", "Запись"), fmt::rate(d.write)),
-                ],
-            );
-            if !d.volumes.is_empty() {
-                section(ui, l("Volumes", "Тома"));
-                for v in d.volumes.iter() {
-                    let used = v.total.saturating_sub(v.free);
-                    let name = match (v.label.is_empty(), v.fs.is_empty()) {
-                        (true, true) => format!("{}:", v.letter),
-                        (true, false) => format!("{}: · {}", v.letter, v.fs),
-                        (false, true) => format!("{}: {}", v.letter, v.label),
-                        (false, false) => format!("{}: {} · {}", v.letter, v.label, v.fs),
-                    };
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(name).size(12.0).color(t.text)).truncate());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(lf!(
-                                    "{} free of {}",
-                                    "свободно {} из {}",
-                                    fmt::bytes(v.free),
-                                    fmt::bytes(v.total)
-                                ))
-                                .size(12.0)
-                                .color(t.weak),
-                            );
-                        });
-                    });
-                    let fill = if v.total > 0 && v.free * 10 < v.total {
-                        t.amber
-                    } else {
-                        t.accent
-                    };
-                    composition(ui, &[(used as f32, fill)], v.total as f32);
+        let load = Some(Scale::frac(d.active / 100.0, false));
+        card(
+            ui,
+            &title,
+            Some(fmt::pct(d.active)),
+            load,
+            Some(&sub.join(" · ")),
+            |ui| {
+                graph(
+                    ui,
+                    self,
+                    48.0,
+                    Some(l("Active time", "Активность")),
+                    &[Line::new(&h.active, t.accent, 100.0, pct_f).fill()],
+                );
+                ui.add_space(6.0);
+                // Scale in round megabytes per second: 1, 2, 5, 10...
+                const MB: f32 = 1024.0 * 1024.0;
+                let top = nice(
+                    h.read.max_last(self.window).max(h.write.max_last(self.window)) / MB,
+                    1.0,
+                ) * MB;
+                graph_top(
+                    ui,
+                    self,
+                    64.0,
+                    Some(l("Transfer rate", "Скорость обмена")),
+                    &rate_f(top),
+                    &[
+                        Line::new(&h.read, t.accent, top, rate_f)
+                            .fill()
+                            .label(l("Read", "Чтение")),
+                        Line::new(&h.write, t.load, top, rate_f).label(l("Write", "Запись")),
+                    ],
+                );
+                legend(ui, &[(t.accent, l("Read", "Чтение")), (t.load, l("Write", "Запись"))]);
+                stats(
+                    ui,
+                    &[
+                        (l("Active time", "Активность"), fmt::pct(d.active)),
+                        (l("Read", "Чтение"), fmt::rate(d.read)),
+                        (l("Write", "Запись"), fmt::rate(d.write)),
+                    ],
+                );
+                if !d.volumes.is_empty() {
+                    section(ui, l("Volumes", "Тома"));
+                    for v in d.volumes.iter() {
+                        let used = v.total.saturating_sub(v.free);
+                        let name = match (v.label.is_empty(), v.fs.is_empty()) {
+                            (true, true) => format!("{}:", v.letter),
+                            (true, false) => format!("{}: · {}", v.letter, v.fs),
+                            (false, true) => format!("{}: {}", v.letter, v.label),
+                            (false, false) => format!("{}: {} · {}", v.letter, v.label, v.fs),
+                        };
+                        // One row per volume: name, then free space and a capacity scale on the right.
+                        let r = ui
+                            .horizontal(|ui| {
+                                ui.set_min_height(size::ROW);
+                                ui.add(egui::Label::new(RichText::new(name).color(t.text)).truncate());
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.label(
+                                        RichText::new(lf!(
+                                            "{} free of {}",
+                                            "свободно {} из {}",
+                                            fmt::bytes(v.free),
+                                            fmt::bytes(v.total)
+                                        ))
+                                        .font(theme::mono(size::SMALL))
+                                        .color(t.weak),
+                                    );
+                                    let frac = if v.total > 0 { used as f32 / v.total as f32 } else { 0.0 };
+                                    scale(ui, capacity(frac));
+                                });
+                            })
+                            .response;
+                        ui.painter()
+                            .hline(r.rect.x_range(), r.rect.bottom() + 0.5, Stroke::new(1.0, t.sep));
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 }
 
@@ -850,8 +887,8 @@ impl View<'_> {
             .filter(|s| !s.is_empty() && *s != n.name.as_ref())
             .collect();
         let figure = format!("↓ {}  ↑ {}", fmt::bits(n.recv), fmt::bits(n.send));
-        card(ui, &n.name, Some(figure), Some(&sub.join(" · ")), |ui| {
-            // Шкала в круглых мегабитах в секунду, не меньше 0,1 Мбит/с.
+        card(ui, &n.name, Some(figure), None, Some(&sub.join(" · ")), |ui| {
+            // Scale in round megabits per second, at least 0.1 Mbps.
             let peak = h.recv.max_last(self.window).max(h.send.max_last(self.window));
             let top = nice(peak * 8.0 / 1e6, 0.1) * 1e6 / 8.0;
             graph_top(
@@ -905,6 +942,7 @@ impl View<'_> {
             ui,
             l("Battery", "Батарея"),
             figure,
+            None,
             Some(&sub.join(" · ")),
             |ui| {
                 graph(
@@ -957,20 +995,22 @@ impl View<'_> {
                 stats(ui, &items);
 
                 section(ui, l("Capacity", "Ёмкость"));
-                widgets::kv_top(ui);
-                let mwh = |v: Option<u32>| v.map_or("—".into(), |v| lf!("{} mWh", "{} мВт·ч", fmt::num(v as u64)));
-                kv(ui, l("Design capacity", "Проектная ёмкость"), mwh(bi.designed));
-                kv(ui, l("Full charge capacity", "Полная ёмкость"), mwh(bi.full));
-                let wear = bi.wear().map_or("—".into(), fmt::pct);
-                let color = if bi.wear().is_some_and(|w| w >= 40.0) {
-                    t.amber
-                } else {
-                    t.text
-                };
-                kv(ui, l("Wear", "Износ"), RichText::new(wear).color(color));
-                if let Some(c) = bi.cycles {
-                    kv(ui, l("Charge cycles", "Циклов заряда"), fmt::num(c as u64));
-                }
+                kv_table(ui, |ui| {
+                    let mwh =
+                        |v: Option<u32>| v.map_or("—".into(), |v| lf!("{} mWh", "{} мВт·ч", fmt::num(v as u64)));
+                    kv(ui, l("Design capacity", "Проектная ёмкость"), mwh(bi.designed));
+                    kv(ui, l("Full charge capacity", "Полная ёмкость"), mwh(bi.full));
+                    let wear = bi.wear().map_or("—".into(), fmt::pct);
+                    let color = if bi.wear().is_some_and(|w| w >= 40.0) {
+                        t.amber
+                    } else {
+                        t.text
+                    };
+                    kv(ui, l("Wear", "Износ"), RichText::new(wear).color(color));
+                    if let Some(c) = bi.cycles {
+                        kv(ui, l("Charge cycles", "Циклов заряда"), fmt::num(c as u64));
+                    }
+                });
             },
         );
     }
@@ -995,42 +1035,43 @@ impl View<'_> {
         } else {
             b.system_product.as_str()
         };
-        card(ui, l("System", "Система"), None, Some(sub), |ui| {
-            widgets::kv_top(ui);
-            kv(ui, l("Windows", "Windows"), title.clone());
-            kv(ui, l("Build", "Сборка"), os.build.clone());
-            if let Some(ft) = os.installed {
-                kv(ui, l("Installed", "Установлена"), fmt::datetime(ft));
-            }
-            kv(ui, l("Computer name", "Имя компьютера"), os.computer.clone());
-            let model = join(&b.system_vendor, &b.system_product);
-            if !model.is_empty() {
-                kv(ui, l("Model", "Модель"), model);
-            }
-            let board = join(&b.board_vendor, &b.board_product);
-            if !board.is_empty() {
-                kv(ui, l("Motherboard", "Материнская плата"), board);
-            }
-            let mut bios = join(&b.bios_vendor, &b.bios_version);
-            if !b.bios_date.is_empty() {
-                bios = format!("{bios} ({})", b.bios_date);
-            }
-            if !bios.is_empty() {
-                kv(ui, "BIOS", bios);
-            }
-            kv(ui, l("Uptime", "Время работы"), fmt::duration(self.s.uptime));
+        card(ui, l("System", "Система"), None, None, Some(sub), |ui| {
+            kv_table(ui, |ui| {
+                kv(ui, l("Windows", "Windows"), title.clone());
+                kv(ui, l("Build", "Сборка"), os.build.clone());
+                if let Some(ft) = os.installed {
+                    kv(ui, l("Installed", "Установлена"), fmt::datetime(ft));
+                }
+                kv(ui, l("Computer name", "Имя компьютера"), os.computer.clone());
+                let model = join(&b.system_vendor, &b.system_product);
+                if !model.is_empty() {
+                    kv(ui, l("Model", "Модель"), model);
+                }
+                let board = join(&b.board_vendor, &b.board_product);
+                if !board.is_empty() {
+                    kv(ui, l("Motherboard", "Материнская плата"), board);
+                }
+                let mut bios = join(&b.bios_vendor, &b.bios_version);
+                if !b.bios_date.is_empty() {
+                    bios = format!("{bios} ({})", b.bios_date);
+                }
+                if !bios.is_empty() {
+                    kv(ui, "BIOS", bios);
+                }
+                kv(ui, l("Uptime", "Время работы"), fmt::duration(self.s.uptime));
+            })
         });
     }
 }
 
-// ───────────────────────────── Виджеты ─────────────────────────────
+// ───────────────────────────── Widgets ─────────────────────────────
 
-/// Полоса из долей (состав памяти, занятость тома).
+/// A bar made of parts (memory composition): flat, on the `track` colour, 1 px border.
 fn composition(ui: &mut Ui, parts: &[(f32, Color32)], total: f32) {
     let t = theme::t(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 1.0, t.bg);
+    p.rect_filled(rect, 0.0, t.track);
     let mut x = rect.left();
     for (v, c) in parts {
         let w = if total > 0.0 {
@@ -1048,82 +1089,118 @@ fn composition(ui: &mut Ui, parts: &[(f32, Color32)], total: f32) {
         }
         x += w;
     }
-    p.rect_stroke(rect, 1.0, Stroke::new(1.0, t.line), StrokeKind::Outside);
+    p.rect_stroke(rect, 0.0, Stroke::new(1.0, t.line), StrokeKind::Outside);
 }
 
-/// Карточка: плоская, рамка 1 px, отступ 12 px; заголовок, главная цифра справа, подзаголовок.
-fn card(ui: &mut Ui, title: &str, figure: Option<String>, sub: Option<&str>, body: impl FnOnce(&mut Ui)) {
+/// An eight-segment scale for a share of a capacity (memory, volume): linear, unlike
+/// [`Scale::frac`], which stretches small loads.
+fn capacity(frac: f32) -> Scale {
+    let f = frac.clamp(0.0, 1.0);
+    Scale {
+        filled: if f <= 0.0 {
+            0
+        } else {
+            ((8.0 * f).round() as usize).clamp(1, 8)
+        },
+        total: 8,
+        warn_from: 6,
+        selected: false,
+    }
+}
+
+/// Paints a scale at the start of the next 10 px of the layout.
+fn scale(ui: &mut Ui, s: Scale) {
+    let t = theme::t(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(Scale::WIDTH8, 10.0), Sense::hover());
+    s.paint(ui.painter(), t, rect.left_center(), 10.0);
+}
+
+/// Card: a flat panel with a 1 px border and a 10 px margin; title, the main figure on the right
+/// (monospace, with a load scale before it), subtitle.
+fn card(
+    ui: &mut Ui,
+    title: &str,
+    figure: Option<String>,
+    load: Option<Scale>,
+    sub: Option<&str>,
+    body: impl FnOnce(&mut Ui),
+) {
     let t = theme::t(ui);
     egui::Frame::new()
         .fill(t.panel)
         .stroke(Stroke::new(1.0, t.line))
-        .corner_radius(3)
-        .inner_margin(egui::Margin::same(12))
+        .corner_radius(2)
+        .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
             ui.horizontal(|ui| {
-                ui.add(egui::Label::new(RichText::new(title).font(theme::semibold(14.0)).color(t.text)).truncate());
-                if let Some(f) = figure {
+                ui.set_min_height(18.0);
+                ui.add(egui::Label::new(RichText::new(title).font(theme::semibold(12.5)).color(t.text)).truncate());
+                if figure.is_some() || load.is_some() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(f).font(theme::semibold(14.0)).color(t.text));
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if let Some(f) = figure {
+                            ui.label(RichText::new(f).font(theme::mono(13.0)).color(t.text));
+                        }
+                        if let Some(s) = load {
+                            scale(ui, s);
+                        }
                     });
                 }
             });
             if let Some(s) = sub.filter(|s| !s.is_empty()) {
-                ui.add(egui::Label::new(RichText::new(s).size(12.0).color(t.weak)).truncate());
+                ui.add(egui::Label::new(RichText::new(s).size(size::SMALL).color(t.weak)).truncate());
             }
-            ui.add_space(6.0);
+            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
             body(ui);
         });
 }
 
-/// Строка «ключ — значение» как [`widgets::kv_row`], но с ответом для подсказки.
+/// A row of the bordered property table ([`widgets::kv_row`]); the response covers the row,
+/// for a hover hint.
 fn kv(ui: &mut Ui, key: &str, value: impl Into<egui::WidgetText>) -> egui::Response {
-    let t = theme::t(ui);
+    let top = ui.cursor().top();
     let left = ui.cursor().left();
     let full = ui.available_width();
-    let r = ui
-        .horizontal(|ui| {
-            ui.set_min_height(24.0);
-            ui.allocate_ui_with_layout(
-                vec2(150.0, 24.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.set_min_width(150.0);
-                    ui.add(egui::Label::new(RichText::new(key).size(12.0).color(t.weak)).truncate());
-                },
-            );
-            ui.add(egui::Label::new(value).wrap());
-        })
-        .response;
-    ui.painter()
-        .hline(left..=left + full, r.rect.bottom() + 0.5, Stroke::new(1.0, t.sep));
-    r
+    widgets::kv_row(ui, key, value);
+    let row = Rect::from_min_max(pos2(left, top), pos2(left + full, ui.cursor().top()));
+    ui.interact(row, ui.scope_id().with(("kv", key)), Sense::hover())
 }
 
-/// Подзаголовок внутри карточки.
+/// A property table: top border, rows, bottom border; no spacing between rows.
+fn kv_table(ui: &mut Ui, rows: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        widgets::kv_top(ui);
+        rows(ui);
+        widgets::kv_bottom(ui);
+    });
+}
+
+/// Subheading inside a card.
 fn section(ui: &mut Ui, text: &str) {
     let t = theme::t(ui);
     ui.add_space(8.0);
-    ui.label(RichText::new(text).size(12.0).color(t.weak));
+    ui.label(RichText::new(text).size(size::SMALL).color(t.weak));
 }
 
-/// Ключевые цифры: подпись над значением, сетка по ширине карточки.
+/// Key figures: caption above a monospace value, a grid across the card.
 fn stats(ui: &mut Ui, items: &[(&str, String)]) {
     let t = theme::t(ui);
     ui.add_space(6.0);
-    let cols = ((ui.available_width() / 120.0) as usize)
+    let cols = ((ui.available_width() / 130.0) as usize)
         .clamp(2, 6)
         .min(items.len().max(1));
     grid(ui, cols, items.len(), |ui, i| {
         let (k, v) = &items[i];
-        ui.add(egui::Label::new(RichText::new(*k).size(11.0).color(t.weak)).truncate());
-        ui.add(egui::Label::new(RichText::new(v).size(14.0).color(t.text)).truncate());
+        ui.add(egui::Label::new(RichText::new(*k).size(size::SMALL).color(t.weak)).truncate());
+        ui.add(egui::Label::new(RichText::new(v).font(theme::mono(size::MONO)).color(t.text)).truncate());
     });
 }
 
-/// Сетка из `n` ячеек равной ширины.
+/// A grid of `n` cells of equal width.
 fn grid(ui: &mut Ui, cols: usize, n: usize, mut cell: impl FnMut(&mut Ui, usize)) {
     let gap = 6.0;
     let w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor();
@@ -1142,7 +1219,7 @@ fn grid(ui: &mut Ui, cols: usize, n: usize, mut cell: impl FnMut(&mut Ui, usize)
     }
 }
 
-/// Подписи линий под графиком.
+/// Line captions under a graph.
 fn legend(ui: &mut Ui, items: &[(Color32, &str)]) {
     let t = theme::t(ui);
     ui.horizontal(|ui| {
@@ -1151,12 +1228,12 @@ fn legend(ui: &mut Ui, items: &[(Color32, &str)]) {
             let (r, _) = ui.allocate_exact_size(vec2(10.0, 12.0), Sense::hover());
             ui.painter().hline(r.x_range(), r.center().y, Stroke::new(2.0, *c));
             ui.add_space(-8.0);
-            ui.label(RichText::new(*text).size(11.0).color(t.weak));
+            ui.label(RichText::new(*text).size(size::SMALL).color(t.weak));
         }
     });
 }
 
-/// Линия графика: ряд, цвет, верх шкалы и формат значения для подсказки.
+/// A graph line: series, colour, top of the scale and the value format for the readout.
 struct Line<'a> {
     s: &'a Series,
     color: Color32,
@@ -1187,13 +1264,13 @@ impl<'a> Line<'a> {
     }
 }
 
-/// График по истории: новые точки справа. Если точек больше, чем пикселей,
-/// соседние точки усредняются. При наведении — вертикальная линия, значения и «N с назад».
+/// A history graph: new points on the right. If there are more points than pixels,
+/// neighbouring points are averaged. On hover: a vertical line, the values and "N s ago".
 fn graph(ui: &mut Ui, v: &View, height: f32, title: Option<&str>, lines: &[Line]) {
     graph_top(ui, v, height, title, "", lines);
 }
 
-/// То же, с подписью верха шкалы справа сверху.
+/// The same, with the top of the scale labelled at the top right.
 fn graph_top(ui: &mut Ui, v: &View, height: f32, title: Option<&str>, top: &str, lines: &[Line]) {
     let t = theme::t(ui);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -1201,7 +1278,7 @@ fn graph_top(ui: &mut Ui, v: &View, height: f32, title: Option<&str>, top: &str,
         return;
     }
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 2.0, t.bg);
+    p.rect_filled(rect, 0.0, t.bg);
     let inner = rect.shrink(1.0);
     let grid = if height >= 60.0 {
         &[0.25, 0.5, 0.75][..]
@@ -1257,13 +1334,13 @@ fn graph_top(ui: &mut Ui, v: &View, height: f32, title: Option<&str>, top: &str,
         }
         flush(&mut seg);
     }
-    p.rect_stroke(rect, 2.0, Stroke::new(1.0, t.line), StrokeKind::Inside);
+    p.rect_stroke(rect, 0.0, Stroke::new(1.0, t.line), StrokeKind::Inside);
     if let Some(title) = title {
         p.text(
             inner.left_top() + vec2(4.0, 2.0),
             egui::Align2::LEFT_TOP,
             title,
-            egui::FontId::proportional(10.5),
+            egui::FontId::proportional(11.0),
             t.weak,
         );
     }
@@ -1272,12 +1349,12 @@ fn graph_top(ui: &mut Ui, v: &View, height: f32, title: Option<&str>, top: &str,
             inner.right_top() + vec2(-4.0, 2.0),
             egui::Align2::RIGHT_TOP,
             top,
-            egui::FontId::proportional(10.5),
+            theme::mono(10.5),
             t.faint,
         );
     }
 
-    // Подсказка при наведении.
+    // Hover readout.
     let Some(hp) = resp.hover_pos().or_else(|| shot_hover().filter(|p| rect.contains(*p))) else {
         return;
     };
@@ -1316,7 +1393,7 @@ fn graph_top(ui: &mut Ui, v: &View, height: f32, title: Option<&str>, top: &str,
     readout(ui, pos2(x, rect.top()), &rows);
 }
 
-/// Отладка снимком: точка «под курсором» для проверки подсказки (`RADON_SHOT_HOVER=x,y`).
+/// Snapshot debugging: a point "under the cursor" to check the readout (`RADON_SHOT_HOVER=x,y`).
 fn shot_hover() -> Option<Pos2> {
     static HOVER: std::sync::OnceLock<Option<Pos2>> = std::sync::OnceLock::new();
     *HOVER.get_or_init(|| {
@@ -1327,7 +1404,7 @@ fn shot_hover() -> Option<Pos2> {
     })
 }
 
-/// Заливка под линией: полосы от точек до нижнего края.
+/// Fill under a line: strips from the points down to the bottom edge.
 fn fill_under(p: &egui::Painter, pts: &[Pos2], bottom: f32, color: Color32) {
     let mut mesh = egui::Mesh::default();
     for (i, q) in pts.iter().enumerate() {
@@ -1342,7 +1419,7 @@ fn fill_under(p: &egui::Painter, pts: &[Pos2], bottom: f32, color: Color32) {
     p.add(egui::Shape::mesh(mesh));
 }
 
-/// Значения в точке под курсором — поверх всего, чтобы мини-графики не обрезали текст.
+/// Values at the point under the cursor, drawn on top so small graphs do not clip the text.
 fn readout(ui: &Ui, at: Pos2, rows: &[(Option<Color32>, String)]) {
     let t = theme::t(ui);
     let p = ui.ctx().layer_painter(egui::LayerId::new(
@@ -1367,7 +1444,7 @@ fn readout(ui: &Ui, at: Pos2, rows: &[(Option<Color32>, String)]) {
     }
     let y = (at.y + 4.0).min(screen.bottom() - h - 4.0);
     let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
-    p.rect(r, 3.0, t.panel, Stroke::new(1.0, t.line), StrokeKind::Inside);
+    p.rect(r, 2.0, t.panel, Stroke::new(1.0, t.line), StrokeKind::Inside);
     for (i, (c, g)) in galleys.into_iter().enumerate() {
         let row_y = r.top() + 4.0 + i as f32 * lh;
         if let Some(c) = c {
@@ -1377,7 +1454,7 @@ fn readout(ui: &Ui, at: Pos2, rows: &[(Option<Color32>, String)]) {
     }
 }
 
-// ───────────────────────────── Числа ─────────────────────────────
+// ───────────────────────────── Numbers ─────────────────────────────
 
 fn dec(v: f64, digits: usize) -> String {
     let s = format!("{v:.digits$}");
@@ -1404,7 +1481,7 @@ fn bits_f(v: f32) -> String {
     fmt::bits(v.max(0.0) as u64)
 }
 
-/// Скорость линка из бит/с: «866.7 Mbps», «1 Gbps».
+/// Link speed from bits per second: "866.7 Mbps", "1 Gbps".
 fn link(bps: u64) -> String {
     if bps >= 1_000_000_000 {
         let g = bps as f64 / 1e9;
@@ -1425,7 +1502,7 @@ fn ghz(mhz: f32) -> String {
     format!("{} {}", dec(mhz as f64 / 1000.0, 2), l("GHz", "ГГц"))
 }
 
-/// Верх шкалы: ближайшее сверху «круглое» число 1–2–5 × 10ⁿ, не меньше `floor`.
+/// Top of the scale: the nearest "round" number 1-2-5 × 10ⁿ above, at least `floor`.
 fn nice(v: f32, floor: f32) -> f32 {
     let v = v.max(floor);
     let e = 10f32.powf(v.log10().floor());

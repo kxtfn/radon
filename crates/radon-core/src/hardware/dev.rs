@@ -1,4 +1,4 @@
-//! Открытие устройств и `DeviceIoControl` с буфером, выровненным на 8 байт.
+//! Opening devices and `DeviceIoControl` with an 8-byte-aligned buffer.
 
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -7,8 +7,8 @@ use windows::Win32::System::IO::DeviceIoControl;
 
 use crate::util::{Handle, wide};
 
-/// Открыть устройство. `access` = 0 — без чтения и записи: этого хватает для запросов
-/// о свойствах дисков и томов, и права администратора не нужны.
+/// Open a device. `access` = 0 means no read or write access: that is enough for queries
+/// about disk and volume properties, and administrator rights are not needed.
 pub fn open(path: &str, access: u32) -> Option<Handle> {
     let w = wide(path);
     unsafe {
@@ -26,7 +26,7 @@ pub fn open(path: &str, access: u32) -> Option<Handle> {
     .map(Handle)
 }
 
-/// Запрос к устройству; ответ — первые `n` байт буфера `out`.
+/// Query a device; the reply is the first `n` bytes of the `out` buffer.
 pub fn ioctl<T>(h: &Handle, code: u32, input: &T, out: &mut [u64]) -> Option<usize> {
     let mut got = 0u32;
     unsafe {
@@ -45,7 +45,7 @@ pub fn ioctl<T>(h: &Handle, code: u32, input: &T, out: &mut [u64]) -> Option<usi
     .map(|_| got as usize)
 }
 
-/// Запрос с ответом ровно размера `O` (драйвер батареи не принимает буфер другого размера).
+/// Query with a reply of exactly size `O` (the battery driver rejects a buffer of any other size).
 pub fn ioctl_exact<I, O: Default>(h: &Handle, code: u32, input: &I) -> Option<O> {
     let mut out = O::default();
     let mut got = 0u32;
@@ -66,7 +66,7 @@ pub fn ioctl_exact<I, O: Default>(h: &Handle, code: u32, input: &I) -> Option<O>
     .map(|_| out)
 }
 
-/// Запрос без входных данных.
+/// Query with no input data.
 pub fn ioctl_out(h: &Handle, code: u32, out: &mut [u64]) -> Option<usize> {
     let mut got = 0u32;
     unsafe {
@@ -85,7 +85,7 @@ pub fn ioctl_out(h: &Handle, code: u32, out: &mut [u64]) -> Option<usize> {
     .map(|_| got as usize)
 }
 
-/// Байты ответа.
+/// Reply bytes.
 pub fn bytes(buf: &[u64], n: usize) -> &[u8] {
     let n = n.min(buf.len() * 8);
     unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n) }
@@ -99,7 +99,7 @@ pub fn u64_at(b: &[u8], o: usize) -> u64 {
     b.get(o..o + 8).map_or(0, |s| u64::from_le_bytes(s.try_into().unwrap()))
 }
 
-/// ASCII-строка с нулём в конце, начиная со смещения `o` (0 — строки нет).
+/// NUL-terminated ASCII string starting at offset `o` (0 means no string).
 pub fn cstr_at(b: &[u8], o: usize) -> String {
     if o == 0 || o >= b.len() {
         return String::new();

@@ -1,4 +1,4 @@
-//! Версия Windows и имя компьютера (реестр, `GetComputerNameExW`).
+//! Windows version and computer name (registry, `GetComputerNameExW`).
 
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
@@ -11,14 +11,14 @@ const KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
 
 #[derive(Clone, Debug, Default)]
 pub struct OsInfo {
-    /// «Windows 11 Pro»
+    /// "Windows 11 Pro"
     pub product: String,
-    /// «23H2»
+    /// "23H2"
     pub version: String,
-    /// «22631.4602»
+    /// "22631.4602"
     pub build: String,
     pub computer: String,
-    /// Дата установки, FILETIME
+    /// Install date, FILETIME
     pub installed: Option<i64>,
 }
 
@@ -28,7 +28,7 @@ pub fn info() -> OsInfo {
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     let mut product = reg::string(HKEY_LOCAL_MACHINE, KEY, "ProductName").unwrap_or_else(|| "Windows".into());
-    // В реестре Windows 11 по-прежнему записана как «Windows 10».
+    // The registry still says "Windows 10" on Windows 11.
     if build_no >= 22000 && product.starts_with("Windows 10") {
         product = product.replacen("Windows 10", "Windows 11", 1);
     }
@@ -39,7 +39,7 @@ pub fn info() -> OsInfo {
         Some(ubr) => format!("{build_no}.{ubr}"),
         None => build_no.to_string(),
     };
-    // InstallDate — секунды с 1970 года; FILETIME — сотни наносекунд с 1601 года.
+    // InstallDate is seconds since 1970; FILETIME is 100-nanosecond units since 1601.
     let installed = reg::dword(HKEY_LOCAL_MACHINE, KEY, "InstallDate")
         .filter(|s| *s > 0)
         .map(|s| (s as i64 + 11_644_473_600) * 10_000_000);

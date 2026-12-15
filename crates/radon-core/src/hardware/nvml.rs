@@ -1,7 +1,7 @@
-//! NVML (библиотека драйвера NVIDIA): температура, частоты и мощность видеокарты.
-//! Загружается динамически (`nvml.dll` из System32 или папки NVSMI) — без новых зависимостей
-//! и без ошибки, если драйвера NVIDIA нет. Используется только как запасной путь (см. `gpu.rs`):
-//! после загрузки процесс занимает примерно на 14 МБ больше, и выгрузка их не возвращает.
+//! NVML (the NVIDIA driver library): GPU temperature, clocks and power.
+//! Loaded dynamically (`nvml.dll` from System32 or the NVSMI folder): no new dependencies
+//! and no error if there is no NVIDIA driver. Used only as a fallback (see `gpu.rs`):
+//! once loaded, the process takes about 14 MB more, and unloading does not give it back.
 
 use std::ffi::{CStr, c_char, c_void};
 
@@ -33,16 +33,16 @@ pub struct Nvml {
     pub devices: Vec<(String, Device)>,
 }
 
-// Используется только в потоке сбора.
+// Used only on the collection thread.
 unsafe impl Send for Nvml {}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NvSample {
     /// °C
     pub temp: Option<u32>,
-    /// Вт
+    /// W
     pub power: Option<f32>,
-    /// МГц
+    /// MHz
     pub clock: Option<u32>,
     pub mem_clock: Option<u32>,
     /// %
@@ -128,7 +128,7 @@ impl Nvml {
             Some(f) => {
                 let v = u32_get(f);
                 if v.is_none() {
-                    // У ноутбуков вентилятор видеокарты обычно не виден драйверу — больше не спрашиваем.
+                    // On laptops the GPU fan is usually not visible to the driver, so stop asking.
                     self.fan = None;
                 }
                 v

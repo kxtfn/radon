@@ -1,6 +1,6 @@
-//! Диски: модель, тип (SSD/HDD, шина) и размер — `IOCTL_STORAGE_QUERY_PROPERTY` и
-//! `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` без прав администратора; тома и их занятость;
-//! чтение, запись и активность — PDH `\PhysicalDisk(*)`.
+//! Disks: model, type (SSD/HDD, bus) and size via `IOCTL_STORAGE_QUERY_PROPERTY` and
+//! `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` without administrator rights; volumes and their usage;
+//! reads, writes and activity via PDH `\PhysicalDisk(*)`.
 
 use std::sync::Arc;
 
@@ -35,13 +35,13 @@ pub enum Bus {
 
 #[derive(Clone, Debug)]
 pub struct DiskInfo {
-    /// Номер диска (`PhysicalDriveN`, «Диск N»)
+    /// Disk number (`PhysicalDriveN`, "Disk N")
     pub index: u32,
     pub model: String,
     pub bus: Bus,
-    /// Some(true) — SSD, Some(false) — HDD, None — неизвестно
+    /// Some(true) = SSD, Some(false) = HDD, None = unknown
     pub ssd: Option<bool>,
-    /// Байт
+    /// Bytes
     pub size: u64,
     pub removable: bool,
 }
@@ -57,10 +57,10 @@ pub struct Volume {
 
 #[derive(Clone, Debug, Default)]
 pub struct DiskSample {
-    /// Байт/с
+    /// Bytes/s
     pub read: u64,
     pub write: u64,
-    /// Активность, %
+    /// Activity, %
     pub active: f32,
     pub volumes: Arc<Vec<Volume>>,
 }
@@ -114,7 +114,7 @@ pub fn disks() -> Vec<DiskInfo> {
         let ssd = dev::ioctl(&h, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut buf)
             .filter(|n| *n >= 9)
             .map(|n| dev::bytes(&buf, n)[8] == 0);
-        // DISK_GEOMETRY (24 байта), затем размер диска.
+        // DISK_GEOMETRY (24 bytes), followed by the disk size.
         let size = dev::ioctl_out(&h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &mut buf)
             .filter(|n| *n >= 32)
             .map_or(0, |n| dev::u64_at(dev::bytes(&buf, n), 24));
@@ -122,7 +122,7 @@ pub fn disks() -> Vec<DiskInfo> {
             index,
             model,
             bus,
-            // У NVMe поиск дорожек не бывает, даже если устройство не ответило на запрос.
+            // NVMe has no track seeking, even if the device did not answer the query.
             ssd: ssd.or((bus == Bus::Nvme).then_some(true)),
             size,
             removable,
@@ -131,7 +131,7 @@ pub fn disks() -> Vec<DiskInfo> {
     out
 }
 
-/// Тома с буквами: (номер диска, том).
+/// Volumes with drive letters: (disk number, volume).
 fn volumes() -> Vec<(u32, Volume)> {
     let mut out = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
@@ -146,7 +146,7 @@ fn volumes() -> Vec<(u32, Volume)> {
         if kind != DRIVE_FIXED && kind != DRIVE_REMOVABLE {
             continue;
         }
-        // VOLUME_DISK_EXTENTS: число частей, затем DiskNumber первой части.
+        // VOLUME_DISK_EXTENTS: the number of extents, then the DiskNumber of the first one.
         let Some(disk) = dev::open(&format!("\\\\.\\{letter}:"), 0)
             .and_then(|h| dev::ioctl_out(&h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &mut buf))
             .filter(|n| *n >= 12)
@@ -181,7 +181,7 @@ pub(crate) struct DiskSampler {
     read: Option<Counter>,
     write: Option<Counter>,
     idle: Option<Counter>,
-    /// Тома по дискам; обновляются раз в несколько замеров
+    /// Volumes per disk; refreshed once every few samples
     vols: Vec<Arc<Vec<Volume>>>,
     ticks: u32,
 }
@@ -223,7 +223,7 @@ impl DiskSampler {
                 ..Default::default()
             })
             .collect();
-        // Экземпляр «0 C: D:» — номер диска и его тома.
+        // Instance "0 C: D:": the disk number and its volumes.
         let index = |name: &str| {
             let n: u32 = name.split(' ').next()?.parse().ok()?;
             disks.iter().position(|d| d.index == n)

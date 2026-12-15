@@ -228,7 +228,16 @@ pub fn kv_row(ui: &mut egui::Ui, key: &str, value: impl Into<egui::WidgetText>) 
             ui.add_space(3.0);
         },
     );
-    let bottom = inner.response.rect.bottom().max(top + size::ROW);
+    // A long key wraps inside its 118 px column: the row must fit the taller of key and value.
+    let galley = ui
+        .painter()
+        .layout(key.to_string(), egui::FontId::proportional(12.0), t.weak, KV_KEY - 14.0);
+    let bottom = inner
+        .response
+        .rect
+        .bottom()
+        .max(top + 3.0 + galley.size().y + 3.0)
+        .max(top + size::ROW);
     ui.advance_cursor_after_rect(Rect::from_min_max(
         egui::pos2(left, top),
         egui::pos2(left + full, bottom),
@@ -236,7 +245,6 @@ pub fn kv_row(ui: &mut egui::Ui, key: &str, value: impl Into<egui::WidgetText>) 
     let key_rect = Rect::from_min_max(egui::pos2(left, top), egui::pos2(left + KV_KEY, bottom));
     ui.painter().set(bg, egui::Shape::rect_filled(key_rect, 0.0, t.panel));
     let p = ui.painter();
-    let galley = p.layout(key.to_string(), egui::FontId::proportional(12.0), t.weak, KV_KEY - 14.0);
     p.galley(egui::pos2(left + 7.0, top + 3.0), galley, t.weak);
     p.vline(left + KV_KEY + 0.5, top..=bottom, Stroke::new(1.0, t.line));
     p.vline(left + 0.5, top..=bottom, Stroke::new(1.0, t.line));

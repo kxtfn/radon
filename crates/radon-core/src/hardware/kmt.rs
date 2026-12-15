@@ -1,6 +1,6 @@
-//! Датчики видеокарты через ядро графики Windows (`D3DKMTQueryAdapterInfo`, WDDM 2.4+):
-//! температура, вентилятор, мощность в процентах от предела, частоты ядра и памяти.
-//! Так их получает стандартный диспетчер задач; библиотека производителя не нужна.
+//! GPU sensors via the Windows graphics kernel (`D3DKMTQueryAdapterInfo`, WDDM 2.4+):
+//! temperature, fan, power as a percentage of the limit, core and memory clocks.
+//! This is how the standard Task Manager gets them; no vendor library is needed.
 
 use windows::Wdk::Graphics::Direct3D::{
     D3DKMT_ADAPTER_PERFDATA, D3DKMT_CLOSEADAPTER, D3DKMT_NODE_PERFDATA, D3DKMT_OPENADAPTERFROMLUID,
@@ -13,11 +13,11 @@ use windows::Win32::Foundation::LUID;
 pub struct KmtSample {
     /// °C
     pub temp: Option<f32>,
-    /// Об/мин
+    /// RPM
     pub fan_rpm: Option<u32>,
-    /// Потребление, % от предела мощности
+    /// Power draw, % of the power limit
     pub power_pct: Option<f32>,
-    /// МГц
+    /// MHz
     pub clock: Option<u32>,
     pub mem_clock: Option<u32>,
 }
@@ -52,13 +52,13 @@ impl KmtAdapter {
         let mut s = KmtSample::default();
         let mut a = D3DKMT_ADAPTER_PERFDATA::default();
         if self.query(KMTQAITYPE_ADAPTERPERFDATA, &mut a) {
-            // Температура — в десятых долях градуса, мощность — в десятых долях процента.
+            // Temperature is in tenths of a degree, power in tenths of a percent.
             s.temp = (a.Temperature > 0).then(|| a.Temperature as f32 / 10.0);
             s.fan_rpm = (a.FanRPM > 0).then_some(a.FanRPM);
             s.power_pct = (a.Power > 0).then(|| a.Power as f32 / 10.0);
             s.mem_clock = (a.MemoryFrequency > 0).then_some((a.MemoryFrequency / 1_000_000) as u32);
         }
-        // Узел 0 — обычно движок 3D.
+        // Node 0 is usually the 3D engine.
         let mut n = D3DKMT_NODE_PERFDATA::default();
         if self.query(KMTQAITYPE_NODEPERFDATA, &mut n) {
             s.clock = (n.Frequency > 0).then_some((n.Frequency / 1_000_000) as u32);

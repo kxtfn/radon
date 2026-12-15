@@ -1,6 +1,6 @@
-//! Тонкая обёртка над PDH: один запрос на весь раздел «Состояние ПК».
-//! Счётчики добавляются один раз при первом открытии раздела, дальше — один
-//! `PdhCollectQueryData` за тик.
+//! A thin wrapper over PDH: a single query for the whole "PC Status" section.
+//! Counters are added once when the section is first opened, after that there is a single
+//! `PdhCollectQueryData` per tick.
 
 use windows::Win32::System::Performance::{
     PDH_FMT, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
@@ -12,7 +12,7 @@ use windows::core::PCWSTR;
 use crate::util::wide;
 
 const PDH_MORE_DATA: u32 = 0x8000_07D2;
-/// Значения в double и без обрезки на 100 (у «% Processor Performance» бывает 180 %).
+/// Values as double and without clamping to 100 ("% Processor Performance" can reach 180 %).
 const FMT: PDH_FMT = PDH_FMT(PDH_FMT_DOUBLE.0 | 0x8000);
 
 pub struct Query {
@@ -24,11 +24,11 @@ pub struct Query {
 #[derive(Clone, Copy)]
 pub struct Counter(PDH_HCOUNTER);
 
-// Дескрипторы PDH живут в потоке сбора и только там используются.
+// PDH handles live on the collection thread and are used only there.
 unsafe impl Send for Query {}
 
 impl Query {
-    /// Если PDH недоступен, запрос остаётся пустым: счётчики просто не добавятся.
+    /// If PDH is unavailable the query stays empty: counters simply won't be added.
     pub fn open() -> Self {
         let mut q = PDH_HQUERY::default();
         if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut q) } != 0 {
@@ -58,7 +58,7 @@ impl Query {
         }
     }
 
-    /// Значение счётчика без подстановки (`_Total` и т. п.).
+    /// Counter value without substitution (`_Total` and the like).
     pub fn value(&self, c: Option<Counter>) -> Option<f64> {
         let c = c?;
         let mut v = PDH_FMT_COUNTERVALUE::default();
@@ -70,7 +70,7 @@ impl Query {
         d.is_finite().then_some(d)
     }
 
-    /// Все экземпляры счётчика с `*`: имя экземпляра и значение.
+    /// All instances of a counter with `*`: instance name and value.
     pub fn each(&mut self, c: Option<Counter>, mut f: impl FnMut(&str, f64)) {
         let Some(c) = c else { return };
         unsafe {

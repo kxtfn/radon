@@ -1,10 +1,10 @@
-//! Раздел «Состояние ПК»: процессор, память, видеокарты, диски, сеть, батарея, система.
+//! The "PC Status" section: processor, memory, graphics cards, disks, network, battery, system.
 //!
-//! Всё собирается в одном фоновом потоке [`HwWorker`] и только пока раздел виден:
-//! интерфейс каждый кадр вызывает [`HwWorker::touch`], а если касаний не было
-//! дольше двух интервалов (но не меньше 2 с), поток засыпает до следующего касания.
-//! Постоянные сведения (модель процессора, SMBIOS, названия видеокарт, модели дисков,
-//! версия Windows) читаются один раз — при первом открытии раздела.
+//! Everything is collected on a single background thread, [`HwWorker`], and only while the section is visible:
+//! the UI calls [`HwWorker::touch`] every frame, and if there were no touches
+//! for more than two intervals (but at least 2 s), the thread sleeps until the next touch.
+//! Constant information (processor model, SMBIOS, GPU names, disk models,
+//! Windows version) is read once, when the section is first opened.
 
 pub mod battery;
 pub mod cpu;
@@ -30,37 +30,37 @@ use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThre
 use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
-/// Сколько точек хранится в каждом ряду истории (15 минут при обновлении раз в секунду).
+/// How many points each history series holds (15 minutes at one update per second).
 pub const HISTORY: usize = 900;
 
-/// Сведения, которые не меняются, пока работает программа.
+/// Information that does not change while the program is running.
 #[derive(Debug, Default)]
 pub struct StaticInfo {
     pub cpu: cpu::CpuInfo,
-    /// Установлено памяти физически, байт
+    /// Physically installed memory, bytes
     pub mem_installed: Option<u64>,
-    /// Модули памяти, материнская плата, BIOS
+    /// Memory modules, motherboard, BIOS
     pub smbios: smbios::Smbios,
     pub gpus: Vec<gpu::GpuInfo>,
     pub disks: Vec<disk::DiskInfo>,
     pub os: os::OsInfo,
-    /// None — батареи нет
+    /// None means there is no battery
     pub battery: Option<battery::BatteryInfo>,
 }
 
-/// Один замер.
+/// A single sample.
 #[derive(Debug)]
 pub struct Sample {
     pub at: Instant,
-    /// Время работы системы, с
+    /// System uptime, s
     pub uptime: u64,
     pub cpu: cpu::CpuSample,
     pub mem: memory::MemSample,
-    /// В том же порядке, что [`StaticInfo::gpus`]
+    /// In the same order as [`StaticInfo::gpus`]
     pub gpus: Vec<gpu::GpuSample>,
-    /// В том же порядке, что [`StaticInfo::disks`]
+    /// In the same order as [`StaticInfo::disks`]
     pub disks: Vec<disk::DiskSample>,
-    /// Активные сетевые адаптеры
+    /// Active network adapters
     pub nets: Vec<netif::NetSample>,
     pub battery: Option<battery::BatterySample>,
 }
@@ -71,9 +71,9 @@ pub enum Msg {
 }
 
 struct Shared {
-    /// Время последнего касания, мс от [`epoch`]
+    /// Time of the last touch, ms since [`epoch`]
     touched: AtomicU64,
-    /// Поток ждёт касания
+    /// The thread is waiting for a touch
     sleeping: AtomicBool,
     interval_ms: AtomicU64,
 }
@@ -91,7 +91,7 @@ impl Shared {
     }
 }
 
-/// Фоновый поток раздела «Состояние ПК».
+/// Background thread of the "PC Status" section.
 pub struct HwWorker {
     rx: Receiver<Msg>,
     wake: Sender<()>,
@@ -111,16 +111,16 @@ impl HwWorker {
         std::thread::Builder::new()
             .name("radon-hardware".into())
             .spawn(move || {
-                // Пустой кардридер не должен вызывать системное окно «Вставьте диск».
+                // An empty card reader must not trigger the system "Insert a disk" dialog.
                 unsafe {
                     let _ = SetThreadErrorMode(SEM_FAILCRITICALERRORS, None);
                 }
-                // Паника внутри замера не должна убивать сбор: начинаем заново.
+                // A panic inside a sample must not kill collection: start over.
                 loop {
                     let r =
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&sh, &wake_rx, &tx, &*notify)));
                     if r.is_ok() {
-                        break; // раздел больше не нужен (приложение закрывается)
+                        break; // the section is no longer needed (the app is closing)
                     }
                     std::thread::sleep(Duration::from_millis(500));
                 }
@@ -129,7 +129,7 @@ impl HwWorker {
         Self { rx, wake, shared }
     }
 
-    /// Раздел виден в этом кадре.
+    /// The section is visible in this frame.
     pub fn touch(&self) {
         self.shared.touched.store(now_ms(), Ordering::SeqCst);
         if self.shared.sleeping.load(Ordering::SeqCst) {
@@ -148,19 +148,19 @@ impl HwWorker {
     }
 }
 
-/// Ok(()) — канал закрыт, поток можно завершать.
+/// Ok(()) means the channel is closed and the thread can finish.
 fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + Send + Sync)) {
     let mut sampler: Option<Sampler> = None;
     loop {
         if !sh.visible() {
-            // Засыпаем. Повторная проверка после флага: касание могло прийти между ними.
+            // Go to sleep. Re-check after the flag: a touch could have arrived in between.
             sh.sleeping.store(true, Ordering::SeqCst);
             if !sh.visible() && wake.recv().is_err() {
                 return;
             }
             sh.sleeping.store(false, Ordering::SeqCst);
             while wake.try_recv().is_ok() {}
-            // После паузы первый замер — точка отсчёта, иначе он усреднит всю паузу.
+            // After a pause the first sample is a reference point, otherwise it would average over the whole pause.
             if let Some(s) = &mut sampler {
                 s.sample();
             }
@@ -177,7 +177,7 @@ fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + 
                 sampler.insert(s)
             }
         };
-        // Ждём интервал; закрытый канал касаний — приложение завершается.
+        // Wait for the interval; a closed touch channel means the app is shutting down.
         let deadline = Instant::now() + Duration::from_millis(sh.interval_ms.load(Ordering::SeqCst));
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -197,7 +197,7 @@ fn run(sh: &Shared, wake: &Receiver<()>, tx: &Sender<Msg>, notify: &(dyn Fn() + 
     }
 }
 
-/// Всё, что живёт в потоке сбора: запрос PDH и предыдущие значения счётчиков.
+/// Everything that lives on the collection thread: the PDH query and previous counter values.
 struct Sampler {
     st: Arc<StaticInfo>,
     q: pdh::Query,
@@ -239,7 +239,7 @@ impl Sampler {
             net: netif::NetSampler::default(),
             battery: bat_dev,
         };
-        // Точка отсчёта для счётчиков-скоростей.
+        // Reference point for rate counters.
         s.sample();
         (st, s)
     }

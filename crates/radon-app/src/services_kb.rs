@@ -1,9 +1,9 @@
-//! База знаний о службах Windows (`data/services.json`, встроена в exe).
+//! Knowledge base about Windows services (`data/services.json`, embedded in the exe).
 //!
-//! Разбирается один раз — при первом открытии раздела «Службы», в фоновом потоке.
-//! Ключ записи — внутреннее имя службы. Пользовательские службы с суффиксом
-//! (`CDPUserSvc_1a2b3`) находят запись по имени до `_`; ключ с `*` на конце
-//! (`GoogleUpdaterService*`) — запись для всех имён с таким началом.
+//! Parsed once, on a background thread, when the "Services" section is first opened.
+//! The entry key is the service's internal name. Per-user services with a suffix
+//! (`CDPUserSvc_1a2b3`) find their entry by the name up to `_`; a key ending in `*`
+//! (`GoogleUpdaterService*`) is an entry for all names starting with that prefix.
 
 use std::collections::HashMap;
 
@@ -13,19 +13,19 @@ use crate::i18n::is_ru;
 
 const JSON: &str = include_str!("../data/services.json");
 
-/// Важность службы: насколько опасно её отключать.
+/// Service importance: how dangerous it is to disable.
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
-    /// Отключение ломает загрузку, вход, сеть или безопасность
+    /// Disabling breaks boot, sign-in, networking or security
     Critical,
-    /// Windows работает, но ломаются заметные функции
+    /// Windows works, but noticeable features break
     NotRecommended,
-    /// Можно отключить, если функция не нужна
+    /// Can be disabled if the feature is not needed
     Situational,
-    /// Телеметрия, устаревшие и демонстрационные службы
+    /// Telemetry, legacy and demo services
     Safe,
-    /// Нет в базе
+    /// Not in the database
     #[default]
     Unknown,
 }
@@ -49,7 +49,7 @@ impl Level {
         }
     }
 
-    /// Нужен ли диалог подтверждения перед остановкой или отключением.
+    /// Whether a confirmation dialog is needed before stopping or disabling.
     pub fn risky(self) -> bool {
         matches!(self, Level::Critical | Level::NotRecommended)
     }
@@ -64,15 +64,15 @@ pub struct Entry {
     pub what_ru: String,
     pub if_disabled_en: Vec<String>,
     pub if_disabled_ru: Vec<String>,
-    /// Внутренние имена связанных служб, на которые влияет отключение
+    /// Internal names of related services affected by disabling
     pub affects: Vec<String>,
     pub level: Level,
     pub note_en: String,
     pub note_ru: String,
     pub sources: Vec<String>,
-    /// Производитель для сторонних служб (пусто — служба Windows)
+    /// Vendor for third-party services (empty means a Windows service)
     pub vendor: String,
-    /// "win10", "win11" — с какой версии есть (необязательно)
+    /// "win10", "win11": the version since which it exists (optional)
     pub since: String,
 }
 
@@ -101,7 +101,7 @@ impl Entry {
 
 pub struct Kb {
     exact: HashMap<String, Entry>,
-    /// (начало имени в нижнем регистре, ключ в `exact`), от длинных к коротким
+    /// (lowercase name prefix, key in `exact`), from longest to shortest
     prefixes: Vec<(String, String)>,
 }
 
@@ -121,7 +121,7 @@ impl Kb {
         Ok(Self { exact, prefixes })
     }
 
-    /// Встроенная база. Ошибка разбора не роняет программу: база будет пустой.
+    /// Built-in database. A parse error does not crash the program: the database will be empty.
     pub fn load() -> Self {
         Self::parse(JSON).unwrap_or_else(|_| Self {
             exact: HashMap::new(),
@@ -139,7 +139,7 @@ impl Kb {
         if let Some(e) = self.exact.get(&low) {
             return Some(e);
         }
-        // Пользовательская служба: CDPUserSvc_1a2b3 → CDPUserSvc.
+        // Per-user service: CDPUserSvc_1a2b3 -> CDPUserSvc.
         if let Some((base, _)) = low.rsplit_once('_')
             && let Some(e) = self.exact.get(base)
         {
@@ -209,8 +209,8 @@ mod tests {
         assert_eq!(kb.level("nothing"), Level::Unknown);
     }
 
-    /// Покрытие: каждая служба Microsoft на этой машине либо есть в базе, либо печатается
-    /// в списке «ещё не описаны». Сборку не роняет — только показывает, что осталось.
+    /// Coverage: every Microsoft service on this machine is either in the database or printed
+    /// in the "not yet described" list. Does not fail the build, only shows what remains.
     #[test]
     fn coverage_of_installed_microsoft_services() {
         let kb = Kb::load();

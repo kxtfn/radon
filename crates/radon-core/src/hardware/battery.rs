@@ -1,5 +1,5 @@
-//! Батарея: заряд и режим питания (`GetSystemPowerStatus`), износ и мощность заряда/разряда
-//! (`IOCTL_BATTERY_QUERY_INFORMATION` / `IOCTL_BATTERY_QUERY_STATUS`). Без WMI.
+//! Battery: charge level and power mode (`GetSystemPowerStatus`), wear and charge/discharge power
+//! (`IOCTL_BATTERY_QUERY_INFORMATION` / `IOCTL_BATTERY_QUERY_STATUS`). No WMI.
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_ListW,
@@ -25,17 +25,17 @@ const BATTERY_UNKNOWN_RATE: i32 = i32::MIN;
 pub struct BatteryInfo {
     pub name: String,
     pub manufacturer: String,
-    /// «Li-ion», «Li-polymer»…
+    /// "Li-ion", "Li-polymer"...
     pub chemistry: String,
-    /// Проектная ёмкость, мВт·ч
+    /// Design capacity, mWh
     pub designed: Option<u32>,
-    /// Ёмкость при полном заряде сейчас, мВт·ч
+    /// Current full-charge capacity, mWh
     pub full: Option<u32>,
     pub cycles: Option<u32>,
 }
 
 impl BatteryInfo {
-    /// Износ, %: насколько полная ёмкость меньше проектной.
+    /// Wear, %: how much lower the full capacity is than the design capacity.
     pub fn wear(&self) -> Option<f32> {
         let (d, f) = (self.designed? as f32, self.full? as f32);
         (d > 0.0).then(|| ((1.0 - f / d) * 100.0).max(0.0))
@@ -44,14 +44,14 @@ impl BatteryInfo {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BatterySample {
-    /// Заряд, %
+    /// Charge level, %
     pub percent: Option<u8>,
-    /// Питание от сети
+    /// Running on mains power
     pub ac: Option<bool>,
     pub charging: bool,
-    /// Осталось работы от батареи, с
+    /// Remaining battery run time, s
     pub secs_left: Option<u32>,
-    /// Мощность заряда (+) или разряда (−), мВт
+    /// Charge (+) or discharge (-) power, mW
     pub rate: Option<i32>,
 }
 
@@ -60,13 +60,13 @@ pub(crate) struct BatteryDev {
     tag: u32,
 }
 
-/// Есть ли батарея в системе вообще.
+/// Whether the system has a battery at all.
 fn present() -> bool {
     let mut st = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut st) }.is_ok() && st.BatteryFlag != 128 && st.BatteryFlag != 255
 }
 
-/// Открыть первую батарею и прочитать её постоянные сведения.
+/// Open the first battery and read its constant properties.
 pub(crate) fn open() -> Option<(BatteryInfo, Option<BatteryDev>)> {
     if !present() {
         return None;
@@ -102,7 +102,7 @@ pub(crate) fn open() -> Option<(BatteryInfo, Option<BatteryDev>)> {
                 _ => chem,
             };
         }
-        // Строки драйвер отдаёт любой длины до размера буфера.
+        // The driver returns strings of any length up to the buffer size.
         let text = |level| {
             let mut buf = [0u64; 64];
             dev::ioctl(&d.h, IOCTL_BATTERY_QUERY_INFORMATION, &d.query(level), &mut buf)
@@ -156,7 +156,7 @@ pub(crate) fn sample(dev: Option<&BatteryDev>) -> BatterySample {
     s
 }
 
-/// Путь к устройству первой батареи (`\\?\ACPI#PNP0C0A#…`).
+/// Device path of the first battery (`\\?\ACPI#PNP0C0A#...`).
 fn device_path() -> Option<String> {
     unsafe {
         let mut len = 0u32;

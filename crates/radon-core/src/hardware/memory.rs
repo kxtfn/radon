@@ -1,7 +1,7 @@
-//! Оперативная память: занято, кэш, доступно, выделено (commit).
+//! RAM: used, cache, available, committed.
 //!
-//! «Кэш» — как в стандартном диспетчере: резервный список (standby) плюс изменённые страницы.
-//! Их отдаёт PDH (`\Memory\Standby Cache *`, `\Memory\Modified Page List Bytes`) без прав администратора.
+//! "Cache" matches the standard Task Manager: the standby list plus modified pages.
+//! PDH provides them (`\Memory\Standby Cache *`, `\Memory\Modified Page List Bytes`) without administrator rights.
 
 use windows::Win32::System::ProcessStatus::PERFORMANCE_INFORMATION;
 use windows::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
@@ -10,10 +10,10 @@ use super::pdh::{Counter, Query};
 
 #[derive(Clone, Debug, Default)]
 pub struct MemSample {
-    /// Байт, видимых системе
+    /// Bytes visible to the system
     pub total: u64,
     pub available: u64,
-    /// Резервный список + изменённые страницы; None — счётчики недоступны
+    /// Standby list + modified pages; None means the counters are unavailable
     pub cached: Option<u64>,
     pub commit: u64,
     pub commit_limit: u64,
@@ -27,7 +27,7 @@ impl MemSample {
     }
 }
 
-/// Установлено физически (байт): больше видимого на объём, зарезервированный оборудованием.
+/// Physically installed (bytes): larger than the visible amount by what the hardware reserves.
 pub fn installed() -> Option<u64> {
     let mut kb = 0u64;
     unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) }
