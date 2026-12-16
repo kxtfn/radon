@@ -93,7 +93,9 @@ impl Done {
 }
 
 struct Confirm {
-    own: Own,
+    /// Our own entry (also removed from Radon's list), or someone else's.
+    own: Option<Own>,
+    entry: Entry,
     title: String,
 }
 
@@ -732,8 +734,8 @@ impl StartupPage {
                 ui,
                 l("Managing", "Управление"),
                 RichText::new(l(
-                    "This is a service that starts with Windows. It is shown here for completeness; services are managed in the Services section.",
-                    "Это служба, которая запускается вместе с Windows. Она показана здесь для полноты картины; службами управляют в разделе «Службы».",
+                    "This is a service that starts with Windows. Disable sets its start type to Manual: it no longer starts with Windows, but programs that need it can still start it. The change can be undone in the Services section.",
+                    "Это служба, которая запускается вместе с Windows. «Отключить» переводит её на ручной запуск: она перестанет стартовать вместе с Windows, но программы, которым она нужна, смогут её запустить. Изменение можно отменить в разделе «Службы».",
                 ))
                 .color(t.weak),
             );
@@ -843,13 +845,22 @@ impl StartupPage {
                     let name = e.name.clone();
                     self.job(ctx, move || {
                         let r = startup::set_enabled(kind, &id, en);
+                        let service = matches!(kind, startup::Kind::Service);
                         let mut d = Done::msg(r.map(|_| {
-                            if en {
+                            if service && !en {
+                                lf!(
+                                    "“{}”: start type set to Manual (undo in Services)",
+                                    "«{}»: тип запуска «Вручную» (отменить можно в «Службах»)",
+                                    name
+                                )
+                            } else if en {
                                 lf!("“{}” enabled", "«{}» включено", name)
                             } else {
                                 lf!("“{}” disabled", "«{}» отключено", name)
                             }
                         }));
+                        // A service set to Manual is no longer an auto-start item: rescan.
+                        d.rescan = service;
                         d.toggled = Some(((kind, id), en));
                         d
                     });
@@ -874,7 +885,22 @@ impl StartupPage {
                     .on_disabled_hover_text(admin);
                 if r.clicked() {
                     self.confirm = Some(Confirm {
-                        own: o.clone(),
+                        own: Some(o.clone()),
+                        entry: e.clone(),
+                        title: e.name.clone(),
+                    });
+                }
+            } else if e.kind.deletable() {
+                let r = ui
+                    .add_enabled_ui(!locked && !busy, |ui| {
+                        widgets::tool_button(ui, None, Some(l("Delete…", "Удалить…")), false, false)
+                    })
+                    .inner
+                    .on_disabled_hover_text(admin);
+                if r.clicked() {
+                    self.confirm = Some(Confirm {
+                        own: None,
+                        entry: e.clone(),
                         title: e.name.clone(),
                     });
                 }
@@ -1063,10 +1089,26 @@ impl StartupPage {
                 .color(crate::theme::t(ui).text),
             );
             ui.add_space(6.0);
-            ui.label(l(
-                "The entry created by Radon will be removed. The program file itself is not touched.",
-                "Запись, созданная Radon, будет удалена. Сам файл программы не затрагивается.",
-            ));
+            if c.own.is_some() {
+                ui.label(l(
+                    "The entry created by Radon will be removed. The program file itself is not touched.",
+                    "Запись, созданная Radon, будет удалена. Сам файл программы не затрагивается.",
+                ));
+            } else {
+                ui.label(l(
+                    "The startup entry is removed; the program itself stays installed. If you only want it not to start, Disable is enough and can be undone with one click.",
+                    "Запись автозагрузки будет удалена, сама программа останется установленной. Если нужно только, чтобы она не запускалась, достаточно «Отключить» — это отменяется одним щелчком.",
+                ));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(l(
+                        "What it was is written to %LOCALAPPDATA%\\Radon\\startup-deleted.log (a task also keeps its XML there); a shortcut goes to the Recycle Bin.",
+                        "Что было удалено, записывается в %LOCALAPPDATA%\\Radon\\startup-deleted.log (у задачи там же сохраняется её XML); ярлык уходит в корзину.",
+                    ))
+                    .size(12.0)
+                    .color(crate::theme::t(ui).weak),
+                );
+            }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.button(l("Delete", "Удалить")).clicked() {
@@ -1085,9 +1127,12 @@ impl StartupPage {
             if yes {
                 let name = c.title.clone();
                 self.job(ctx, move || {
-                    let r = remove_own(&c.own);
+                    let r = match &c.own {
+                        Some(o) => remove_own(o),
+                        None => startup::delete_entry(&c.entry),
+                    };
                     let mut d = Done::msg(r.map(|_| lf!("“{}” deleted", "«{}» удалено", name)));
-                    d.own_remove = Some(c.own);
+                    d.own_remove = c.own;
                     d.rescan = true;
                     d
                 });

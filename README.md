@@ -48,8 +48,8 @@ every change can be undone in one click.
 ![Services](docs/services.png)
 
 **Startup** — all the places programs start from, in one list: registry, Startup folders,
-scheduled tasks and services. Turn entries off the same way Windows does, or add your own
-(with arguments, a delay, or administrator rights).
+scheduled tasks and services. Turn entries off the same way Windows does, delete the ones you don't need
+(with a log to restore them), or add your own (with arguments, a delay, or administrator rights).
 
 ![Startup](docs/startup.png)
 
@@ -76,6 +76,7 @@ Also: light and dark themes, two palettes, English and Russian; right-click any 
 | Undo a service change | — | ✓ |
 | Startup: scheduled tasks and services, not only the registry | — | ✓ |
 | Add your own startup entry | — | ✓ |
+| Delete any startup entry, disable startup services | — | ✓ |
 | Memory modules, battery wear | partial | ✓ |
 
 ## Install

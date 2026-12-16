@@ -77,13 +77,18 @@ impl Kind {
         }
     }
 
-    /// Whether it can be enabled and disabled (as in the built-in Task Manager).
+    /// Whether it can be enabled and disabled. Services switch between Automatic and Manual
+    /// start (recorded in the services undo log).
     pub fn toggleable(self) -> bool {
         match self {
             Kind::Run { once, .. } => !once,
-            Kind::Folder { .. } | Kind::Task => true,
-            Kind::Service => false,
+            Kind::Folder { .. } | Kind::Task | Kind::Service => true,
         }
+    }
+
+    /// Whether the entry itself can be deleted (services are removed in no case).
+    pub fn deletable(self) -> bool {
+        !matches!(self, Kind::Service)
     }
 
     /// Registry hive and StartupApproved subkey that hold the state.
@@ -1188,8 +1193,118 @@ pub fn set_enabled(kind: Kind, id: &str, enabled: bool) -> ActionResult {
             t.SetEnabled(if enabled { VARIANT_TRUE } else { VARIANT_FALSE })
                 .map_err(|e| err_text(&e))
         },
-        Kind::Service => Err("Services are managed in the Services section".into()),
+        // Off = Manual start: the service no longer starts with Windows, but whatever needs it
+        // can still start it. Recorded in the services undo log.
+        Kind::Service => {
+            let new = if enabled {
+                crate::services::StartType::Auto
+            } else {
+                crate::services::StartType::Manual
+            };
+            crate::services::set_start_type(id, id, new).map(|_| ())
+        }
     }
+}
+
+/// Deletes any Run value, Startup folder shortcut or scheduled task, after writing what it
+/// was to `%LOCALAPPDATA%\Radon\startup-deleted.log` (a task's XML goes next to it), so it can
+/// be restored by hand. Folder files go to the Recycle Bin. Tasks need COM on this thread.
+pub fn delete_entry(e: &Entry) -> ActionResult {
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(|d| std::path::PathBuf::from(d).join("Radon"))
+        .ok_or("LOCALAPPDATA is not set")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = crate::util::format_local_time(crate::util::now_filetime());
+    let mut note = format!(
+        "[{stamp}] {} · {:?} · id: {} · command: {}",
+        e.name, e.kind, e.id, e.command
+    );
+    match e.kind {
+        Kind::Run { machine, .. } => {
+            let root = if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
+            let key = e.kind.run_key().ok_or("Unknown registry key")?;
+            note.push_str(&format!(
+                " · registry: {}\\{key}",
+                if machine { "HKLM" } else { "HKCU" }
+            ));
+            append_log(&dir, &note)?;
+            delete_value(root, key, &e.id)?;
+            if let Some((root, sub)) = e.kind.approved() {
+                let _ = delete_value(root, &format!("{APPROVED}\\{sub}"), &e.id);
+            }
+            Ok(())
+        }
+        Kind::Folder { common } => {
+            let folder = startup_folder(common).ok_or("Startup folder not found")?;
+            let file = format!("{folder}\\{}", e.id);
+            note.push_str(&format!(" · file: {file} (moved to the Recycle Bin)"));
+            append_log(&dir, &note)?;
+            recycle(&file)?;
+            if let Some((root, sub)) = e.kind.approved() {
+                let _ = delete_value(root, &format!("{APPROVED}\\{sub}"), &e.id);
+            }
+            Ok(())
+        }
+        Kind::Task => unsafe {
+            let svc = task_service().map_err(|e| err_text(&e))?;
+            let root = svc.GetFolder(&BSTR::from("\\")).map_err(|e| err_text(&e))?;
+            let t = root.GetTask(&BSTR::from(e.id.as_str())).map_err(|e| err_text(&e))?;
+            if let Ok(xml) = t.Xml() {
+                let safe: String = e
+                    .name
+                    .chars()
+                    .map(|c| {
+                        if c.is_alphanumeric() || c == ' ' || c == '-' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let file = dir.join(format!("deleted task - {safe} - {}.xml", crate::util::now_filetime()));
+                std::fs::write(&file, xml.to_string()).map_err(|e| e.to_string())?;
+                note.push_str(&format!(" · task XML: {}", file.display()));
+            }
+            append_log(&dir, &note)?;
+            match root.DeleteTask(&BSTR::from(e.id.as_str()), 0) {
+                Ok(()) => Ok(()),
+                Err(err) if err.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(()),
+                Err(err) => Err(err_text(&err)),
+            }
+        },
+        Kind::Service => Err("Services are not deleted from startup; switch them off instead".into()),
+    }
+}
+
+fn append_log(dir: &std::path::Path, line: &str) -> ActionResult {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("startup-deleted.log"))
+        .map_err(|e| e.to_string())?;
+    writeln!(f, "{line}").map_err(|e| e.to_string())
+}
+
+/// Moves a file to the Recycle Bin.
+fn recycle(path: &str) -> ActionResult {
+    use windows::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+    // pFrom is a list ending with an extra null.
+    let mut from: Vec<u16> = path.encode_utf16().collect();
+    from.extend([0, 0]);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16,
+        ..Default::default()
+    };
+    let r = unsafe { SHFileOperationW(&mut op) };
+    if r != 0 || op.fAnyOperationsAborted.as_bool() {
+        return Err(format!("Could not move the file to the Recycle Bin (code {r})"));
+    }
+    Ok(())
 }
 
 /// Adds our own value to Run (HKCU or HKLM).

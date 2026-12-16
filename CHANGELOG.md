@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2 — 2026-12-16
+
+### Startup
+- Any entry can now be deleted, not only the ones Radon added: registry Run values, Startup folder shortcuts (moved to the Recycle Bin) and scheduled tasks. What was deleted is written to `%LOCALAPPDATA%\Radon\startup-deleted.log`; a deleted task's XML is kept next to it, so it can be imported back.
+- Services in the list can now be disabled too: Disable sets the start type to Manual (the service no longer starts with Windows, but whatever needs it can still start it). The change is recorded in the services undo log.
+
 ## 1.1.1 — 2026-12-15
 
 ### Added
